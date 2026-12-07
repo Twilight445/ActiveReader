@@ -6,6 +6,7 @@ const useSettingsStore = create(
         (set) => ({
             // Cloud Sync
             syncId: '',
+            syncOwnerUid: '',
 
             // API Keys (defaulting to .env values initially if needed, but easier to keep empty or load once)
             geminiApiKey: import.meta.env.VITE_GEMINI_API_KEY || '',
@@ -47,6 +48,7 @@ const useSettingsStore = create(
 
             // Actions
             setSyncId: (id) => set({ syncId: id }),
+            setSyncOwnerUid: (uid) => set({ syncOwnerUid: uid }),
             setGeminiApiKey: (key) => set({ geminiApiKey: key }),
             setPawanApiKey: (key) => set({ pawanApiKey: key }),
             setOcrSpaceApiKey: (key) => set({ ocrSpaceApiKey: key }),
@@ -68,11 +70,14 @@ const useSettingsStore = create(
             toggleAiFeatures: () => set((state) => ({ enableAiFeatures: !state.enableAiFeatures })),
             togglePdfScanning: () => set((state) => ({ enablePdfScanning: !state.enablePdfScanning })),
             toggleTimeline: () => set((state) => ({ enableTimeline: !state.enableTimeline })),
-            toggleReaderDarkMode: () => set((state) => ({ readerDarkMode: !state.readerDarkMode })),
+            toggleReaderDarkMode: () => set(state => {
+                const dark = !['dark', 'night'].includes(state.readerTheme);
+                return { readerDarkMode: dark, readerTheme: dark ? 'dark' : 'paper' };
+            }),
 
             // Zen Reader Actions
             toggleZenMode: () => set((state) => ({ zenMode: !state.zenMode })),
-            setReaderTheme: (theme) => set({ readerTheme: theme }),
+            setReaderTheme: (theme) => set({ readerTheme: theme, readerDarkMode: ['dark', 'night'].includes(theme) }),
             setReaderFont: (font) => set({ readerFont: font }),
             setFontSize: (size) => set({ fontSize: size }),
             setLineHeight: (height) => set({ lineHeight: height }),

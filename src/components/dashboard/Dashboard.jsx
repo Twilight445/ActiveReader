@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Book, Plus, Trophy, Flame, Trash2, UploadCloud, BrainCircuit, X, Heart, Moon, Sun, Highlighter, FileText, Smartphone, Cloud, Loader2, RefreshCw, Settings, Image as ImageIcon } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
+import useCloudSyncStore from '../../store/useCloudSyncStore';
 
 // Activity Components
 import QuizCard from '../activities/QuizCard';
@@ -20,6 +21,8 @@ const Dashboard = () => {
   const [notebookTab, setNotebookTab] = useState('summaries');
   const [showSettings, setShowSettings] = useState(false);
   const [notebookBook, setNotebookBook] = useState(null);
+  const cloudStatus = useCloudSyncStore(state => state.status);
+  const cloudError = useCloudSyncStore(state => state.error);
 
   useEffect(() => {
     if (darkMode) document.documentElement.classList.add('dark');
@@ -82,10 +85,11 @@ const Dashboard = () => {
               </h2>
               {/* SYNC BUTTON */}
               <button
-                onClick={syncCloudLibrary}
+                onClick={() => cloudStatus === 'ready' ? syncCloudLibrary() : setShowSettings(true)}
                 disabled={isSyncing}
                 className={`p-2 rounded-full transition ${isSyncing ? 'animate-spin bg-gray-100 dark:bg-gray-800' : 'hover:bg-gray-100 dark:hover:bg-gray-800 text-indigo-500'}`}
-                title="Sync with Cloud"
+                title={cloudStatus === 'ready' ? 'Sync with Cloud' : 'Connect cloud sync'}
+                aria-label={cloudStatus === 'ready' ? 'Sync with Cloud' : 'Connect cloud sync'}
               >
                 <RefreshCw size={18} />
               </button>
@@ -106,6 +110,10 @@ const Dashboard = () => {
               </label>
             </div>
           </div>
+
+          {cloudError && <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">
+            <span>{cloudError}</span><button className="shrink-0 font-semibold underline" onClick={() => setShowSettings(true)}>Settings</button>
+          </div>}
 
           {library.length === 0 ? (
             <div className={`p-8 rounded-2xl border border-dashed flex flex-col items-center justify-center text-center ${darkMode ? 'border-gray-700 text-gray-500' : 'border-gray-300 text-gray-400'}`}>

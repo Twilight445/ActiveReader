@@ -48,7 +48,7 @@
     background: var(--reader-bg);
     color: var(--reader-text);
     transition: background-color 0.3s ease, color 0.3s ease;
-    min-height: 100vh;
+    min-height: 0;
 }
 
 /* ================================
@@ -87,7 +87,7 @@
 
 .zen-page {
     background: var(--reader-bg);
-    transition: all 0.3s ease;
+    transition: background-color 0.2s ease;
 }
 
 /* Smooth text rendering */

@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 import { ArrowLeft, Type, Palette, Bookmark, Settings, Sun, Moon, BookOpen, X, Minus, Plus, AlignLeft, AlignCenter, Eye, Brain, Clock, List } from 'lucide-react';
 import useSettingsStore from '../../store/useSettingsStore';
 import useAppStore from '../../store/useAppStore';
+import ReaderSlider from './ReaderSlider';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 
-const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNavigateToPage, scale, setScale }) => {
+const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNavigateToPage, onOpenPageJump, onStartActivity, manualChapterMode, scale, setScale }) => {
     const [activePanel, setActivePanel] = useState(null); // 'typography' | 'theme' | 'study' | 'chapters' | null
-    const autoHideTimer = useRef(null);
 
     // Settings
     const {
@@ -31,21 +32,6 @@ const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNaviga
         ? `${Math.floor(minsLeft / 60)}h ${minsLeft % 60}m`
         : `${minsLeft} min${minsLeft !== 1 ? 's' : ''}`;
 
-    // Auto-hide after 3 seconds of inactivity
-    useEffect(() => {
-        if (visible && !activePanel) {
-            const timer = setTimeout(() => {
-                onClose();
-            }, 3000);
-            autoHideTimer.current = timer;
-            return () => clearTimeout(timer);
-        }
-    }, [visible, activePanel, onClose]);
-
-    const cancelAutoHide = () => {
-        clearTimeout(autoHideTimer.current);
-    };
-
     if (!visible) return null;
 
     const themes = [
@@ -64,19 +50,19 @@ const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNaviga
     return (
         <div
             className="fixed inset-0 z-[80] pointer-events-none"
-            onClick={cancelAutoHide}
         >
             {/* Top Bar */}
             <div className={`absolute top-0 left-0 right-0 pointer-events-auto transition-all duration-300 ${visible ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0'}`}>
-                <div className="bg-gradient-to-b from-black/80 to-transparent px-4 py-4 flex justify-between items-center">
+                <div className="bg-gradient-to-b from-black/80 to-transparent px-2 sm:px-4 py-4 flex justify-between items-center">
                     <button
                         onClick={onBack}
+                        aria-label="Back to library"
                         className="p-2 text-white/90 hover:text-white rounded-full hover:bg-white/10 transition"
                     >
                         <ArrowLeft size={24} />
                     </button>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-0.5 sm:gap-3">
                         {/* Typography */}
                         <button
                             onClick={() => setActivePanel(activePanel === 'typography' ? null : 'typography')}
@@ -115,6 +101,7 @@ const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNaviga
                         {/* Bookmark */}
                         <button
                             onClick={() => activeBook && toggleBookmark(activeBook.id, currentPage)}
+                            aria-label="Toggle bookmark"
                             className={`p-2 rounded-full transition ${isBookmarked
                                 ? 'text-red-400 hover:text-red-300'
                                 : 'text-white/70 hover:text-white hover:bg-white/10'
@@ -122,30 +109,26 @@ const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNaviga
                         >
                             <Bookmark size={22} fill={isBookmarked ? "currentColor" : "none"} />
                         </button>
+                        <button onClick={() => { setActivePanel(null); onClose(); }} aria-label="Hide reader controls" className="p-2 rounded-full text-white/90 hover:bg-white/10"><X size={22}/></button>
                     </div>
                 </div>
             </div>
 
             {/* Bottom Progress Bar */}
             <div className={`absolute bottom-0 left-0 right-0 pointer-events-auto transition-all duration-300 ${visible ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0'}`}>
-                <div className="bg-gradient-to-t from-black/80 to-transparent px-4 py-8 pb-10">
-                    {/* Progress Bar */}
-                    <div className="relative h-1 bg-white/20 rounded-full mb-3">
-                        <div
-                            className="absolute h-full bg-white/90 rounded-full transition-all duration-300"
-                            style={{ width: `${progress}%` }}
-                        />
-                        <div
-                            className="absolute w-3 h-3 bg-white rounded-full shadow-lg -top-1 transform -translate-x-1/2 transition-all duration-300 scale-125"
-                            style={{ left: `${progress}%` }}
-                        />
+                <div className="bg-gradient-to-t from-black/90 via-black/75 to-transparent px-4 pt-8 pb-5 text-white">
+                    <ReaderSlider value={currentPage} max={numPages} onCommit={onNavigateToPage} label="Page slider" />
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                        <button type="button" aria-label="Previous page" disabled={currentPage <= 1} onClick={() => onNavigateToPage(currentPage - 1)} className="p-2 rounded-lg bg-white/15 disabled:opacity-30"><ChevronLeft size={22}/></button>
+                        <button type="button" aria-label="Go to page" disabled={!numPages} onClick={onOpenPageJump} className="px-3 py-2 rounded-lg bg-white/15 font-semibold text-sm">Page {currentPage} of {numPages || '–'}</button>
+                        <button type="button" aria-label="Next page" disabled={!numPages || currentPage >= numPages} onClick={() => onNavigateToPage(currentPage + 1)} className="p-2 rounded-lg bg-white/15 disabled:opacity-30"><ChevronRight size={22}/></button>
                     </div>
 
                     {/* Page Info */}
                     <div className="flex justify-between items-end text-white/90 text-sm font-medium">
                         <div className="flex flex-col">
                             <span className="text-xs text-white/60 uppercase tracking-widest font-bold mb-0.5">Progress</span>
-                            <span>Page {currentPage} of {numPages} • {progress}%</span>
+                            <span>{progress}% read</span>
                         </div>
                         <div className="flex flex-col items-end text-right">
                             <span className="text-xs text-white/60 uppercase tracking-widest font-bold mb-0.5">Time Left</span>
@@ -296,7 +279,9 @@ const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNaviga
                         </div>
 
                         <div className="space-y-4">
-                            <p className="text-sm text-gray-500 dark:text-gray-400">More study tools coming soon!</p>
+                            <button onClick={() => { setActivePanel(null); onClose(); onStartActivity('MICRO'); }} className="w-full rounded-lg bg-indigo-600 py-3 px-4 font-semibold text-white">Generate activities for current section</button>
+                            <button onClick={() => { setActivePanel(null); onClose(); onStartActivity('CHAPTER_END'); }} className="w-full rounded-lg border border-indigo-300 py-3 px-4 font-semibold text-indigo-600 dark:text-indigo-300">Finish Chapter &amp; Quiz</button>
+                            {manualChapterMode && <p className="text-xs text-gray-500 dark:text-gray-400">Manual chapter mode: finish a chapter whenever you're ready.</p>}
                         </div>
                     </div>
                 </div>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Document, Page, pdfjs } from 'react-pdf';
+import { Document, pdfjs } from 'react-pdf';
 import { Brain, Loader2, ArrowLeft, ZoomIn, ZoomOut, Maximize, PenTool, X, Trash2, UploadCloud, BookOpen, Moon, Sun } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
 
@@ -25,13 +25,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.m
 
 // Zen Reader
 import ZenControls from './ZenControls';
-
-// Static loader reference to prevent react-pdf from re-rendering due to prop changes
-const PAGE_LOADER = (
-  <div className="flex items-center justify-center h-[500px]">
-    <Loader2 className="animate-spin text-gray-400" />
-  </div>
-);
+import PdfPageDeck from './PdfPageDeck';
 
 // --- Gesture Constants ---
 const MIN_ZOOM = 0.5;
@@ -39,12 +33,20 @@ const MAX_ZOOM = 4.0;
 const ZOOM_STEP = 0.15;
 const DOUBLE_TAP_DELAY = 300;
 const DOUBLE_TAP_ZOOM = 2.5;
-const SCRUBBER_HIDE_DELAY = 3500;
 
 const BookViewer = () => {
-  const { activeBook, updateBookProgress, updateBookStructure, setScreen, toggleActivity, addHighlight, highlights, deleteHighlight, isActivityOpen } = useAppStore();
+  const activeBook = useAppStore(s => s.activeBook);
+  const updateBookProgress = useAppStore(s => s.updateBookProgress);
+  const updateBookStructure = useAppStore(s => s.updateBookStructure);
+  const setScreen = useAppStore(s => s.setScreen);
+  const toggleActivity = useAppStore(s => s.toggleActivity);
+  const addHighlight = useAppStore(s => s.addHighlight);
+  const deleteHighlight = useAppStore(s => s.deleteHighlight);
+  const highlights = useAppStore(s => s.highlights);
+  const isActivityOpen = useAppStore(s => s.isActivityOpen);
 
   const pdfDocument = useRef(null);
+  const hasNavigated = useRef(false);
   const [numPages, setNumPages] = useState(null);
   const [activityData, setActivityData] = useState(null);
   const generation = useRef(null);
@@ -62,11 +64,6 @@ const BookViewer = () => {
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
 
-  // --- Scrubber State ---
-  const [showScrubber, setShowScrubber] = useState(false);
-  const [scrubberValue, setScrubberValue] = useState(null);
-  const scrubberTimerRef = useRef(null);
-
   // Tools State
   const [selection, setSelection] = useState(null);
   const [isDrawMode, setIsDrawMode] = useState(false);
@@ -78,6 +75,8 @@ const BookViewer = () => {
   const panStartRef = useRef({ x: 0, y: 0 });
   const panOffsetStartRef = useRef({ x: 0, y: 0 });
   const lastTapRef = useRef(0);
+  const touchStartRef = useRef(null);
+  const ignoreClickUntil = useRef(0);
   const pinchStartDistRef = useRef(null);
   const pinchStartZoomRef = useRef(1.0);
 
@@ -112,16 +111,17 @@ const BookViewer = () => {
   // Settings
   const manualChapterMode = useSettingsStore(s => s.manualChapterMode);
   const enablePeriodicCheckpoints = useSettingsStore(s => s.enablePeriodicCheckpoints);
-  const readerDarkMode = useSettingsStore(s => s.readerDarkMode);
   const toggleReaderDarkMode = useSettingsStore(s => s.toggleReaderDarkMode);
 
   // Zen Reader Settings
   const zenMode = useSettingsStore(s => s.zenMode);
   const readerTheme = useSettingsStore(s => s.readerTheme);
+  const readerDarkMode = ['dark', 'night'].includes(readerTheme);
   const readerFont = useSettingsStore(s => s.readerFont);
 
   // Zen Controls State
   const [showZenControls, setShowZenControls] = useState(false);
+  const closeZenControls = useCallback(() => setShowZenControls(false), []);
 
   // --- GLOBAL DARK MODE EFFECT ---
   useEffect(() => {
@@ -141,8 +141,6 @@ const BookViewer = () => {
     if (!activeBook) { setScreen('DASHBOARD'); return; }
 
     let url = null;
-    let active = true;
-
     if (activeBook.type === 'CLOUD') {
       setPdfUrl(activeBook.url);
     } else if (activeBook.fileData && activeBook.fileData instanceof Blob) {
@@ -150,42 +148,60 @@ const BookViewer = () => {
       setPdfUrl(url);
     }
 
-    const initBook = async () => {
-      let blob = activeBook.fileData;
-      if (!blob) return;
-
-      if (!activeBook.structure && activeBook.progress <= 1) {
-        let structure = await getPdfOutline(blob);
-        if (!structure && useSettingsStore.getState().enableAiFeatures && useSettingsStore.getState().enablePdfScanning) {
-          structure = await analyzeTextStructure(blob);
-        }
-        if (active && structure) {
-          if (structure.startPage && useAppStore.getState().activeBook?.progress <= 1) {
-            updateBookStructure(structure);
-            updateBookProgress(structure.startPage);
-          } else if (structure.chapters) {
-            updateBookStructure(structure);
-          }
-        }
-      }
-    };
-
-    initBook();
-
     return () => {
-      active = false;
       if (url) {
         URL.revokeObjectURL(url);
       }
     };
-  }, [bookId, bookFile, bookUrl, setScreen, updateBookProgress, updateBookStructure]);
+  }, [bookId, bookFile, bookUrl, setScreen]);
 
-  const currentPage = activeBook?.progress || 1;
+  const currentPage = Math.max(1, Math.min(numPages || Infinity, activeBook?.progress || 1));
+  const navigateToPage = useCallback((page) => {
+    if (!numPages || !Number.isFinite(page)) return;
+    hasNavigated.current = true;
+    updateBookProgress(Math.max(1, Math.min(numPages, Math.round(page))), numPages);
+  }, [numPages, updateBookProgress]);
+  const turnPage = useCallback(direction => {
+    navigateToPage((useAppStore.getState().activeBook?.progress || 1) + direction);
+  }, [navigateToPage]);
+  const openPageJump = useCallback(() => {
+    setGoToPageInput(String(currentPage));
+    setShowGoToPage(true);
+  }, [currentPage]);
+
+  const onDocumentLoad = useCallback(doc => {
+    pdfDocument.current = doc;
+    setNumPages(doc.numPages);
+    const book = useAppStore.getState().activeBook;
+    if (book) updateBookProgress(Math.max(1, Math.min(doc.numPages, book.progress || 1)), doc.numPages);
+  }, [updateBookProgress]);
+
+  // Read the outline from the already opened PDF. Defer optional AI analysis
+  // until after the initial page is displayed, and never interrupt navigation.
+  useEffect(() => {
+    const book = useAppStore.getState().activeBook;
+    const doc = pdfDocument.current;
+    if (!numPages || !doc || !book || book.structure || (book.progress || 1) > 1) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        let structure = await getPdfOutline(book.fileData, doc);
+        const settings = useSettingsStore.getState();
+        if (!structure && book.fileData && settings.enableAiFeatures && settings.enablePdfScanning) structure = await analyzeTextStructure(book.fileData);
+        if (cancelled || useAppStore.getState().activeBook?.id !== book.id || !structure) return;
+        const chapters = Array.isArray(structure.chapters) ? structure.chapters.filter(chapter => Number.isInteger(chapter.page) && chapter.page >= 1 && chapter.page <= numPages) : [];
+        if (chapters.length) updateBookStructure({ ...structure, chapters });
+        if (!hasNavigated.current && useAppStore.getState().activeBook?.progress === 1 && Number.isInteger(structure.startPage) && structure.startPage >= 1 && structure.startPage <= numPages) updateBookProgress(structure.startPage, numPages);
+      } catch { /* An optional outline must never interrupt the reader. */ }
+    }, 600);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [numPages, updateBookProgress, updateBookStructure]);
 
   // --- RESET ON PAGE TURN ---
   useEffect(() => {
     setIsPromptDismissed(false);
     setSelection(null);
+    window.getSelection()?.removeAllRanges();
     // Reset zoom & pan on page change
     setZoomLevel(1.0);
     setPanOffset({ x: 0, y: 0 });
@@ -195,16 +211,16 @@ const BookViewer = () => {
     }
   }, [currentPage]);
 
-  const triggerState = useSmartTrigger(currentPage, numPages);
+  const triggerState = useSmartTrigger(currentPage, numPages, activeBook?.structure?.chapters);
 
   // --- HIGHLIGHTER & DRAWING ---
   useEffect(() => {
     const handleSelection = () => {
       if (isDrawMode) return;
       const sel = window.getSelection();
-      if (sel && sel.toString().trim().length > 0) {
+      if (sel?.rangeCount && sel.toString().trim().length > 0 && pageContainerRef.current?.contains(sel.anchorNode)) {
         setSelection({ text: sel.toString(), rawRange: sel.getRangeAt(0) });
-      }
+      } else setSelection(null);
     };
     document.addEventListener('selectionchange', handleSelection);
     return () => { document.removeEventListener('selectionchange', handleSelection); };
@@ -234,7 +250,7 @@ const BookViewer = () => {
     const getPos = (evt) => {
       const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
       const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
-      return { x: clientX - rect.left, y: clientY - rect.top };
+      return { x: (clientX - rect.left) * canvas.width / rect.width, y: (clientY - rect.top) * canvas.height / rect.height };
     };
     const start = getPos(e.nativeEvent || e);
     ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.strokeStyle = 'red';
@@ -263,19 +279,6 @@ const BookViewer = () => {
   const resetZoom = useCallback(() => {
     setZoomLevel(1.0);
     setPanOffset({ x: 0, y: 0 });
-  }, []);
-
-  // --- Scrubber auto-hide logic ---
-  const showScrubberWithTimer = useCallback(() => {
-    setShowScrubber(true);
-    if (scrubberTimerRef.current) clearTimeout(scrubberTimerRef.current);
-    scrubberTimerRef.current = setTimeout(() => setShowScrubber(false), SCRUBBER_HIDE_DELAY);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (scrubberTimerRef.current) clearTimeout(scrubberTimerRef.current);
-    };
   }, []);
 
   // --- MOUSE: Ctrl+Wheel zoom, drag-to-pan ---
@@ -328,6 +331,8 @@ const BookViewer = () => {
     if (isDrawMode) return;
 
     if (e.touches.length === 2) {
+      touchStartRef.current = null;
+      ignoreClickUntil.current = Date.now() + 400;
       // Pinch start
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -339,6 +344,8 @@ const BookViewer = () => {
       const now = Date.now();
       if (now - lastTapRef.current < DOUBLE_TAP_DELAY) {
         e.preventDefault();
+        ignoreClickUntil.current = now + 400;
+        touchStartRef.current = null;
         if (isZoomed) {
           resetZoom();
         } else {
@@ -348,6 +355,7 @@ const BookViewer = () => {
         return;
       }
       lastTapRef.current = now;
+      touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
 
       // Pan start (when zoomed)
       if (isZoomed) {
@@ -386,20 +394,32 @@ const BookViewer = () => {
     }
     if (e.touches.length === 0) {
       setIsPanning(false);
+      const start = touchStartRef.current;
+      const end = e.changedTouches[0];
+      if (start && end && !isDrawMode && !isZoomed && !window.getSelection()?.toString().trim()) {
+        const dx = end.clientX - start.x;
+        const dy = end.clientY - start.y;
+        if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          ignoreClickUntil.current = Date.now() + 400;
+          lastTapRef.current = 0;
+          turnPage(dx < 0 ? 1 : -1);
+        }
+      }
+      touchStartRef.current = null;
     }
-  }, []);
+  }, [isDrawMode, isZoomed, turnPage]);
 
   // --- CENTER TAP → toggle scrubber, LEFT/RIGHT → navigate ---
   const handleViewerClick = useCallback((e) => {
     // Skip if user is selecting text, drawing, or interacting with buttons
-    if (isDrawMode) return;
+    if (isDrawMode || Date.now() < ignoreClickUntil.current) return;
     const target = e.target;
     if (target.closest('button') || target.closest('input') || target.closest('a') || target.closest('.interactive')) return;
     const sel = window.getSelection();
     if (sel && sel.toString().trim().length > 0) return;
 
     // Ignore if panning happened (mouse moved > 5px)
-    if (isPanning) return;
+    if (isPanning || isZoomed) return;
 
     const width = window.innerWidth;
     const x = e.clientX;
@@ -407,35 +427,33 @@ const BookViewer = () => {
     if (zenMode) {
       // Zen mode zones
       if (x < width * 0.2) {
-        if (currentPage > 1) updateBookProgress(currentPage - 1, numPages);
+        turnPage(-1);
       } else if (x > width * 0.8) {
-        if (currentPage < numPages) updateBookProgress(currentPage + 1, numPages);
+        turnPage(1);
       } else {
-        setShowZenControls(!showZenControls);
+        setShowZenControls(visible => !visible);
       }
     } else {
-      // Normal mode: center tap toggles scrubber
+      // Normal mode: footer is always available.
       if (x < width * 0.2) {
-        if (currentPage > 1) updateBookProgress(currentPage - 1, numPages);
+        turnPage(-1);
       } else if (x > width * 0.8) {
-        if (currentPage < numPages) updateBookProgress(currentPage + 1, numPages);
-      } else {
-        showScrubberWithTimer();
+        turnPage(1);
       }
     }
-  }, [isDrawMode, isPanning, zenMode, currentPage, numPages, updateBookProgress, showZenControls, showScrubberWithTimer]);
+  }, [isDrawMode, isPanning, isZoomed, zenMode, turnPage]);
 
   // --- Keyboard navigation ---
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (showGoToPage || isActivityOpen || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-      if (e.key === 'ArrowRight' && currentPage < numPages) updateBookProgress(currentPage + 1, numPages);
-      if (e.key === 'ArrowLeft' && currentPage > 1) updateBookProgress(currentPage - 1, numPages);
+      if (e.key === 'ArrowRight') { e.preventDefault(); turnPage(1); }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); turnPage(-1); }
       if (e.key === '0' || e.key === 'Escape') resetZoom();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showGoToPage, isActivityOpen, currentPage, numPages, updateBookProgress, resetZoom]);
+  }, [showGoToPage, isActivityOpen, turnPage, resetZoom]);
 
   // --- SMART AI HANDLER (VISION + TEXT) --- (Preserved from original)
   const handleStartActivity = async (triggerType = 'MICRO', background = false) => {
@@ -508,19 +526,23 @@ const BookViewer = () => {
   const pageHighlights = highlights.filter(h => String(h.bookId) === String(activeBook?.id) && h.page === currentPage);
 
   // --- RESPONSIVE PDF WIDTH ---
-  const [windowWidth, setWindowWidth] = useState(window.innerWidth);
+  const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight - 100 }));
+  const [drawingSize, setDrawingSize] = useState({ width: 1, height: 1 });
   useEffect(() => {
-    let timeoutId = null;
-    const handleResize = () => {
-      clearTimeout(timeoutId);
-      timeoutId = setTimeout(() => { setWindowWidth(window.innerWidth); }, 150);
-    };
-    window.addEventListener('resize', handleResize);
-    return () => { window.removeEventListener('resize', handleResize); clearTimeout(timeoutId); };
+    const container = gestureContainerRef.current;
+    const page = pageContainerRef.current;
+    if (!container || !page) return;
+    const observer = new ResizeObserver(entries => entries.forEach(({ target, contentRect }) => {
+      const size = { width: Math.floor(contentRect.width), height: Math.floor(contentRect.height) };
+      if (target === container) setViewport(prev => prev.width === size.width && prev.height === size.height ? prev : size);
+      else setDrawingSize(prev => prev.width === size.width && prev.height === size.height ? prev : size);
+    }));
+    observer.observe(container);
+    observer.observe(page);
+    return () => observer.disconnect();
   }, []);
 
   if (!activeBook) return <div>Loading...</div>;
-  const pdfWidth = windowWidth > 800 ? 600 : windowWidth - 32;
 
   // Theme helpers
   const getFontClass = () => {
@@ -529,19 +551,6 @@ const BookViewer = () => {
       case 'OpenDyslexic': return 'font-dyslexic';
       case 'System': return 'font-system';
       default: return 'font-literata';
-    }
-  };
-
-  // --- Scrubber handlers ---
-  const handleScrubberChange = (e) => {
-    setScrubberValue(parseInt(e.target.value));
-    showScrubberWithTimer();
-  };
-
-  const handleScrubberCommit = () => {
-    if (scrubberValue !== null) {
-      updateBookProgress(scrubberValue, numPages);
-      setTimeout(() => setScrubberValue(null), 100);
     }
   };
 
@@ -563,7 +572,7 @@ const BookViewer = () => {
       {/* ========= MAIN VIEWER AREA ========= */}
       <div
         ref={gestureContainerRef}
-        className={`flex-1 flex items-center justify-center overflow-hidden relative select-none ${isZoomed && !isDrawMode ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        className={`min-h-0 flex-1 flex items-center justify-center overflow-hidden relative ${isZoomed && !isDrawMode ? 'cursor-grab active:cursor-grabbing' : ''}`}
         style={{ touchAction: isDrawMode ? 'auto' : 'none' }}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
@@ -584,25 +593,16 @@ const BookViewer = () => {
         >
           <div
             ref={pageContainerRef}
-            className={`relative min-h-[300px] zen-page ${(readerTheme === 'dark' || readerTheme === 'night') ? 'pdf-dark-mode' : ''}`}
+            className={`relative zen-page ${(readerTheme === 'dark' || readerTheme === 'night') ? 'pdf-dark-mode' : ''}`}
           >
             {pdfUrl ? (
               <Document
                 file={pdfUrl}
-                onLoadSuccess={doc => { pdfDocument.current = doc; const n = doc.numPages; setNumPages(n); if (!activeBook.totalPages) updateBookProgress(currentPage, n); }}
+                onLoadSuccess={onDocumentLoad}
                 loading={<div className="h-96 flex flex-col items-center justify-center text-gray-500"><Loader2 className="animate-spin mb-2" size={40} /><p className="font-bold text-sm">Loading Book...</p></div>}
                 error={<div className="h-96 flex items-center justify-center text-red-500 p-8 text-center font-bold">Failed to load PDF.</div>}
               >
-                <Page
-                  pageNumber={currentPage}
-                  onRenderSuccess={() => {
-                    if (currentPage < numPages) pdfDocument.current?.getPage(currentPage + 1).catch(() => {});
-                  }}
-                  width={pdfWidth}
-                  renderTextLayer={!isDrawMode}
-                  renderAnnotationLayer={false}
-                  loading={PAGE_LOADER}
-                />
+                <PdfPageDeck currentPage={currentPage} numPages={numPages} viewport={viewport} isDrawMode={isDrawMode} />
               </Document>
             ) : (
               <div className="h-96 flex flex-col items-center justify-center text-gray-500"><Loader2 className="animate-spin mb-2" size={40} /><p className="font-bold text-sm">Preparing...</p></div>
@@ -635,13 +635,13 @@ const BookViewer = () => {
               ) : null
             ))}
 
-            {isDrawMode && <canvas ref={canvasRef} className="absolute inset-0 z-50 cursor-crosshair touch-none" width={pdfWidth} height={pdfWidth * 1.414} onMouseDown={startDrawing} onTouchStart={startDrawing} />}
+            {isDrawMode && <canvas ref={canvasRef} className="absolute inset-0 w-full h-full z-50 cursor-crosshair touch-none" width={drawingSize.width} height={drawingSize.height} onMouseDown={startDrawing} onTouchStart={startDrawing} />}
           </div>
         </div>
       </div>
 
       {/* ========= FLOATING ZOOM CONTROLS ========= */}
-      <div className="fixed bottom-24 left-4 z-40 flex flex-col gap-1.5">
+      <div className={`fixed ${zenMode ? 'bottom-24' : manualChapterMode ? 'bottom-40' : 'bottom-28'} left-3 z-40 flex flex-col gap-1.5`}>
         <button
           onClick={(e) => { e.stopPropagation(); setZoomLevel(prev => clampZoom(prev + ZOOM_STEP * 2)); }}
           className="w-10 h-10 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg flex items-center justify-center text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors active:scale-95"
@@ -677,22 +677,18 @@ const BookViewer = () => {
       </div>
 
       {/* ========= PAGE SCRUBBER (Auto-hidden) ========= */}
+      {zenMode && !showZenControls && !!numPages && <button type="button" aria-label="Show reader controls" onClick={() => setShowZenControls(true)} className="fixed bottom-3 right-3 z-40 px-3 py-2 rounded-full bg-black/65 text-white text-xs font-medium tabular-nums">{currentPage} / {numPages}</button>}
       <ReaderFooter
         zenMode={zenMode}
         numPages={numPages}
         currentPage={currentPage}
-        showScrubber={showScrubber}
-        scrubberValue={scrubberValue}
-        handleScrubberChange={handleScrubberChange}
-        handleScrubberCommit={handleScrubberCommit}
         showGoToPage={showGoToPage}
         setShowGoToPage={setShowGoToPage}
         goToPageInput={goToPageInput}
         setGoToPageInput={setGoToPageInput}
-        updateBookProgress={updateBookProgress}
+        onNavigate={navigateToPage}
         manualChapterMode={manualChapterMode}
         handleStartActivity={handleStartActivity}
-        onScrubberInteract={showScrubberWithTimer}
       />
 
       {generationError && <div role="alert" className="fixed bottom-4 inset-x-3 mx-auto max-w-lg z-[120] rounded-xl bg-white text-gray-900 shadow-lg border p-4">
@@ -796,11 +792,14 @@ const BookViewer = () => {
         zenMode && (
           <ZenControls
             visible={showZenControls}
-            onClose={() => setShowZenControls(false)}
+            onClose={closeZenControls}
             currentPage={currentPage}
             numPages={numPages}
             onBack={() => setScreen('DASHBOARD')}
-            onNavigateToPage={(page) => updateBookProgress(page, numPages)}
+            onNavigateToPage={navigateToPage}
+            onOpenPageJump={openPageJump}
+            onStartActivity={handleStartActivity}
+            manualChapterMode={manualChapterMode}
             scale={zoomLevel}
             setScale={setZoomLevel}
           />
