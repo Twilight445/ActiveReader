@@ -24,11 +24,15 @@ const SettingsOverlay = ({ onClose }) => {
     });
 
     const handleSave = () => {
-        settings.setSyncId(form.syncId);
-        settings.setGeminiApiKey(form.geminiApiKey);
-        settings.setPawanApiKey(form.pawanApiKey);
-        settings.setOcrSpaceApiKey(form.ocrSpaceApiKey);
-        settings.setFreepikApiKey(form.freepikApiKey);
+        if (form.syncId.includes('/')) {
+            alert('Use a sync key without slashes.');
+            return;
+        }
+        settings.setSyncId(form.syncId.trim());
+        settings.setGeminiApiKey(form.geminiApiKey.trim());
+        settings.setPawanApiKey(form.pawanApiKey.trim());
+        settings.setOcrSpaceApiKey(form.ocrSpaceApiKey.trim());
+        settings.setFreepikApiKey(form.freepikApiKey.trim());
         settings.setImageGenProvider(form.imageGenProvider);
 
         settings.setPreferredAiProvider(form.preferredAiProvider);

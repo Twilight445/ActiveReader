@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Document, Page, pdfjs } from 'react-pdf';
-import { Loader2, ArrowLeft, ZoomIn, ZoomOut, Maximize, PenTool, X, Trash2, UploadCloud, BookOpen, Moon, Sun } from 'lucide-react';
+import { Brain, Loader2, ArrowLeft, ZoomIn, ZoomOut, Maximize, PenTool, X, Trash2, UploadCloud, BookOpen, Moon, Sun } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
 
 // Hooks & Components
@@ -13,22 +13,18 @@ import ReaderFooter from './ReaderFooter';
 import DictionaryModal from './DictionaryModal';
 
 // Services
-import { extractTextFromRange, getPageAsImage } from '../../services/pdfHelper';
+import { saveActivities } from '../../services/saveActivities';
 import { parsePdf } from '../../services/bookParser';
 import { generateActivities } from '../../services/aiFactory';
-import { generateImageBackground } from '../../services/imageGenService';
 import useSettingsStore from '../../store/useSettingsStore';
 
 import { analyzeTextStructure, getPdfOutline } from '../../services/structureService';
 
 // Worker Config
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
-import 'react-pdf/dist/Page/AnnotationLayer.css';
-import 'react-pdf/dist/Page/TextLayer.css';
 
 // Zen Reader
 import ZenControls from './ZenControls';
-import '../../styles/ReaderThemes.css';
 
 // Static loader reference to prevent react-pdf from re-rendering due to prop changes
 const PAGE_LOADER = (
@@ -48,8 +44,12 @@ const SCRUBBER_HIDE_DELAY = 3500;
 const BookViewer = () => {
   const { activeBook, updateBookProgress, updateBookStructure, setScreen, toggleActivity, addHighlight, highlights, deleteHighlight, isActivityOpen } = useAppStore();
 
+  const pdfDocument = useRef(null);
   const [numPages, setNumPages] = useState(null);
   const [activityData, setActivityData] = useState(null);
+  const generation = useRef(null);
+  const [generationError, setGenerationError] = useState(null);
+  useEffect(() => () => { generation.current = null; }, [activeBook?.id]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isPromptDismissed, setIsPromptDismissed] = useState(false);
   const [pdfUrl, setPdfUrl] = useState(null);
@@ -119,8 +119,6 @@ const BookViewer = () => {
   const zenMode = useSettingsStore(s => s.zenMode);
   const readerTheme = useSettingsStore(s => s.readerTheme);
   const readerFont = useSettingsStore(s => s.readerFont);
-  const fontSize = useSettingsStore(s => s.fontSize);
-  const marginSize = useSettingsStore(s => s.marginSize);
 
   // Zen Controls State
   const [showZenControls, setShowZenControls] = useState(false);
@@ -134,8 +132,12 @@ const BookViewer = () => {
     }
   }, [readerDarkMode]);
 
+  const bookId = activeBook?.id;
+  const bookFile = activeBook?.fileData;
+  const bookUrl = activeBook?.url;
   // --- 1. SETUP URL (Cloud vs Local) ---
   useEffect(() => {
+    const activeBook = useAppStore.getState().activeBook;
     if (!activeBook) { setScreen('DASHBOARD'); return; }
 
     let url = null;
@@ -154,13 +156,13 @@ const BookViewer = () => {
 
       if (!activeBook.structure && activeBook.progress <= 1) {
         let structure = await getPdfOutline(blob);
-        if (!structure) {
+        if (!structure && useSettingsStore.getState().enableAiFeatures && useSettingsStore.getState().enablePdfScanning) {
           structure = await analyzeTextStructure(blob);
         }
         if (active && structure) {
-          if (structure.startPage) {
+          if (structure.startPage && useAppStore.getState().activeBook?.progress <= 1) {
             updateBookStructure(structure);
-            updateBookProgress(structure.startPage, numPages);
+            updateBookProgress(structure.startPage);
           } else if (structure.chapters) {
             updateBookStructure(structure);
           }
@@ -176,7 +178,7 @@ const BookViewer = () => {
         URL.revokeObjectURL(url);
       }
     };
-  }, [activeBook?.id, activeBook?.type, activeBook?.fileData, activeBook?.url]);
+  }, [bookId, bookFile, bookUrl, setScreen, updateBookProgress, updateBookStructure]);
 
   const currentPage = activeBook?.progress || 1;
 
@@ -426,17 +428,22 @@ const BookViewer = () => {
   // --- Keyboard navigation ---
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (showGoToPage) return;
+      if (showGoToPage || isActivityOpen || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
       if (e.key === 'ArrowRight' && currentPage < numPages) updateBookProgress(currentPage + 1, numPages);
       if (e.key === 'ArrowLeft' && currentPage > 1) updateBookProgress(currentPage - 1, numPages);
       if (e.key === '0' || e.key === 'Escape') resetZoom();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showGoToPage, currentPage, numPages, updateBookProgress, resetZoom]);
+  }, [showGoToPage, isActivityOpen, currentPage, numPages, updateBookProgress, resetZoom]);
 
   // --- SMART AI HANDLER (VISION + TEXT) --- (Preserved from original)
   const handleStartActivity = async (triggerType = 'MICRO', background = false) => {
+    if (generation.current) return;
+    const request = { triggerType, background };
+    generation.current = request;
+    setGenerationError(null);
+    setActivityData(null);
     setGenerationMode(background ? 'BACKGROUND' : 'FOREGROUND');
     if (background) {
       toggleActivity(false);
@@ -481,47 +488,24 @@ const BookViewer = () => {
 
       const aiData = await generateActivities(parsedInput, triggerType || 'MICRO');
 
-      if (aiData) {
-        setActivityData(aiData);
-        const bookId = activeBook.id.toString();
-        const itemsToSave = [];
-        if (aiData.quiz && Array.isArray(aiData.quiz)) {
-          aiData.quiz.forEach(q => itemsToSave.push({ ...q, bookId }));
-        }
-        if (aiData.concept_map) {
-          itemsToSave.push({ ...aiData.concept_map, bookId });
-        }
-        if (itemsToSave.length > 0) {
-          useAppStore.getState().addMultipleFavorites(itemsToSave);
-        }
-
-        const visualTask = aiData.quiz?.find(q => q.type === 'visual');
-        const imgSettings = useSettingsStore.getState();
-        if (visualTask && visualTask.image_prompt && imgSettings.imageGenProvider !== 'NONE') {
-          const prompt = visualTask.image_prompt;
-          const imageId = Date.now().toString();
-          useAppStore.getState().addToGallery({
-            id: imageId, bookId: activeBook.id, timestamp: Date.now(), prompt, url: null, status: 'pending'
-          });
-          generateImageBackground(prompt)
-            .then((url) => { useAppStore.getState().updateGalleryImage(imageId, url, 'success'); })
-            .catch((err) => { console.error('Background image generation failed:', err); useAppStore.getState().updateGalleryImage(imageId, null, 'error'); });
-        }
-      } else {
-        toggleActivity(false);
-        alert("AI failed to read this page. Please try another page.");
-      }
+      if (generation.current !== request) return;
+      saveActivities(aiData, activeBook.id);
+      setActivityData(aiData);
     } catch (error) {
-      console.error(error);
-      toggleActivity(false);
-      alert(error.message || "Error generating activity. Check internet connection.");
+      if (generation.current === request) {
+        toggleActivity(false);
+        setGenerationError({ ...request, message: error.message || 'Activity generation failed.' });
+      }
     } finally {
-      setIsGenerating(false);
+      if (generation.current === request) {
+        generation.current = null;
+        setIsGenerating(false);
+      }
     }
   };
 
-  if (!activeBook) return <div>Loading...</div>;
-  const pageHighlights = highlights.filter(h => h.bookId === activeBook.id && h.page === currentPage);
+  const bookmarks = useAppStore(s => s.bookmarks);
+  const pageHighlights = highlights.filter(h => String(h.bookId) === String(activeBook?.id) && h.page === currentPage);
 
   // --- RESPONSIVE PDF WIDTH ---
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
@@ -535,18 +519,10 @@ const BookViewer = () => {
     return () => { window.removeEventListener('resize', handleResize); clearTimeout(timeoutId); };
   }, []);
 
+  if (!activeBook) return <div>Loading...</div>;
   const pdfWidth = windowWidth > 800 ? 600 : windowWidth - 32;
 
   // Theme helpers
-  const getThemeBg = () => {
-    switch (readerTheme) {
-      case 'dark': return 'bg-[#1C1C1E]';
-      case 'sepia': return 'bg-[#F4ECD8]';
-      case 'night': return 'bg-[#1A1612]';
-      default: return 'bg-[#FAFAF8]';
-    }
-  };
-
   const getFontClass = () => {
     switch (readerFont) {
       case 'Georgia': return 'font-georgia';
@@ -571,7 +547,7 @@ const BookViewer = () => {
 
   return (
     <div
-      className={`zen-reader h-screen w-screen flex flex-col overflow-hidden theme-${readerTheme} ${getFontClass()}`}
+      className={`zen-reader h-dvh w-screen flex flex-col overflow-hidden theme-${readerTheme} ${getFontClass()}`}
     >
       {/* HEADER */}
       <ReaderHeader
@@ -608,17 +584,20 @@ const BookViewer = () => {
         >
           <div
             ref={pageContainerRef}
-            className={`relative min-h-[300px] transition-all duration-300 zen-page ${(readerTheme === 'dark' || readerTheme === 'night') ? 'pdf-dark-mode' : ''}`}
+            className={`relative min-h-[300px] zen-page ${(readerTheme === 'dark' || readerTheme === 'night') ? 'pdf-dark-mode' : ''}`}
           >
             {pdfUrl ? (
               <Document
                 file={pdfUrl}
-                onLoadSuccess={({ numPages: n }) => { setNumPages(n); if (!activeBook.totalPages) updateBookProgress(currentPage, n); }}
+                onLoadSuccess={doc => { pdfDocument.current = doc; const n = doc.numPages; setNumPages(n); if (!activeBook.totalPages) updateBookProgress(currentPage, n); }}
                 loading={<div className="h-96 flex flex-col items-center justify-center text-gray-500"><Loader2 className="animate-spin mb-2" size={40} /><p className="font-bold text-sm">Loading Book...</p></div>}
                 error={<div className="h-96 flex items-center justify-center text-red-500 p-8 text-center font-bold">Failed to load PDF.</div>}
               >
                 <Page
                   pageNumber={currentPage}
+                  onRenderSuccess={() => {
+                    if (currentPage < numPages) pdfDocument.current?.getPage(currentPage + 1).catch(() => {});
+                  }}
                   width={pdfWidth}
                   renderTextLayer={!isDrawMode}
                   renderAnnotationLayer={false}
@@ -630,7 +609,7 @@ const BookViewer = () => {
             )}
 
             {/* BOOKMARK RIBBON */}
-            {useAppStore(s => s.bookmarks).some(b => b.bookId === activeBook.id && b.page === currentPage) && (
+            {bookmarks.some(b => b.bookId === activeBook.id && b.page === currentPage) && (
               <div className="bookmark-indicator visible" />
             )}
 
@@ -686,6 +665,11 @@ const BookViewer = () => {
             <Maximize size={16} />
           </button>
         )}
+        <button onClick={() => handleStartActivity()} disabled={isGenerating || !pdfUrl}
+          title="Generate AI Activities" aria-label="Generate AI Activities"
+          className="w-11 h-11 rounded-xl bg-indigo-600 text-white grid place-items-center shadow disabled:opacity-50">
+          <Brain size={20} />
+        </button>
         {/* Zoom level indicator */}
         <div className="text-[10px] font-mono text-center text-gray-400 dark:text-gray-500 mt-0.5">
           {Math.round(zoomLevel * 100)}%
@@ -711,6 +695,11 @@ const BookViewer = () => {
         onScrubberInteract={showScrubberWithTimer}
       />
 
+      {generationError && <div role="alert" className="fixed bottom-4 inset-x-3 mx-auto max-w-lg z-[120] rounded-xl bg-white text-gray-900 shadow-lg border p-4">
+        <p>{generationError.message}</p>
+        <button className="p-3 font-bold" onClick={() => handleStartActivity(generationError.triggerType, generationError.background)}>Retry generation</button>
+        <button className="p-3" onClick={() => setGenerationError(null)}>Dismiss</button>
+      </div>}
       {isGenerating && generationMode === 'FOREGROUND' && <LoadingOverlay />}
 
       {/* CheckpointPrompt during background generation */}
@@ -750,21 +739,6 @@ const BookViewer = () => {
             </div>
             <div className="flex justify-between gap-3">{['#fff59d', '#a5d6a7', '#90caf9', '#ef9a9a'].map(color => (<button key={color} onClick={() => saveHighlight(color)} className="flex-1 h-12 rounded-xl border-2 border-transparent transition shadow-sm" style={{ backgroundColor: color }} />))}</div>
           </div>
-        )
-      }
-
-      {/* Auto-Prompt Logic */}
-      {
-        !isPromptDismissed && !isGenerating && !activityData && triggerState.show && (
-          (triggerState.type === 'CHAPTER_END' && !manualChapterMode) ||
-          (triggerState.type !== 'CHAPTER_END' && enablePeriodicCheckpoints)
-        ) && (
-          <CheckpointPrompt
-            show={true}
-            page={currentPage}
-            onStartActivity={(isBackground) => handleStartActivity(triggerState.type, isBackground)}
-            onSkip={() => setIsPromptDismissed(true)}
-          />
         )
       }
 

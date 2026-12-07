@@ -1,4 +1,5 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { parseActivities } from './activityResponse';
 import useSettingsStore from '../store/useSettingsStore';
 import { generateWithPawan } from './pawanService';
 
@@ -13,7 +14,7 @@ const getGenAI = () => {
 }
 
 // --- PROMPTS ---
-const JSON_INSTRUCTION = `
+const JSON_INSTRUCTION = String.raw`
 Return ONLY valid JSON. No markdown.
 Structure:
 {
@@ -22,7 +23,7 @@ Structure:
       "type": "mcq",
       "question": "Question text",
       "options": ["A", "B", "C", "D"],
-      "answer": "Correct Option String"
+      "answer": "A"
     }
   ],
   "timeline": [
@@ -48,12 +49,12 @@ Structure:
 `;
 
 // --- HELPER: Try a single provider ---
-const tryProvider = async (provider, mode, data, type, promptPrefix) => {
+const tryProvider = async (provider, mode, data, promptPrefix) => {
   const textPrompt = `${promptPrefix} ${JSON_INSTRUCTION}`;
 
   if (provider === 'GEMINI') {
     const genAI = getGenAI();
-    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+    const model = genAI.getGenerativeModel({ model: import.meta.env.VITE_GEMINI_MODEL || "gemini-2.5-flash", generationConfig: { responseMimeType: "application/json" } }, { timeout: 45000 });
 
     let result;
     if (mode === 'VISION') {
@@ -74,14 +75,11 @@ const tryProvider = async (provider, mode, data, type, promptPrefix) => {
     const images = (mode === 'VISION') ? (Array.isArray(data) ? data : [data]) : null;
     const textData = (mode === 'TEXT') ? data : "";
 
-    // Shorter prompt for vision mode to reduce payload size
-    const fullPrompt = (mode === 'TEXT')
-      ? textPrompt
-      : "Analyze these images and create study activities. Return ONLY valid JSON.";
+
 
     return await generateWithPawan(
       provider,
-      mode === 'TEXT' ? `${fullPrompt}\n\n${textData}` : fullPrompt,
+      mode === 'TEXT' ? `${textPrompt}\n\n${textData}` : textPrompt,
       images,
       true // Use instructed version for more natural responses
     );
@@ -107,11 +105,14 @@ export const generateActivities = async (parsedInput, type = 'MICRO') => {
 
   const { enableAiFeatures, preferredAiProvider, enableAutoFallback, visionProvider } = useSettingsStore.getState();
   if (!enableAiFeatures) {
-    console.warn('AI features are disabled in settings.');
-    return null;
+    throw new Error('Enable AI activities in Settings to generate a quiz.');
   }
 
-  const { mode, data } = parsedInput;
+  const { mode, data } = parsedInput || {};
+  if (!(mode === 'TEXT' && typeof data === 'string' && data.trim()) &&
+      !(mode === 'VISION' && Array.isArray(data) && data.length && data.every(image => typeof image === 'string' && image.trim()))) {
+    throw new Error('This section contains no readable text or page images.');
+  }
 
   // Determine provider order based on settings
   let providerChain = [];
@@ -147,69 +148,33 @@ export const generateActivities = async (parsedInput, type = 'MICRO') => {
     }
   }
 
-  if (providerChain.length === 0) {
-    console.error('No AI providers configured. Check your preferred provider settings.');
-    return null;
-  }
-
-  const promptPrefix = type === 'CHAPTER_END'
-    ? "You are an expert examiner. This is the end of a chapter. Create a comprehensive review."
-    : "You are a Social Science tutor. Analyze this text.";
-
-  // Try each provider in the chain
-  let lastError = null;
-  for (const provider of providerChain) {
-    try {
-      const textResponse = await tryProvider(provider, mode, data, type, promptPrefix);
-
-      // Clean up markdown and various response formats
-      let cleanedResponse = textResponse
-        .replace(/```json\s*/g, '')
-        .replace(/```\s*/g, '')
-        .trim();
-
-      // Try to parse directly first, fall back to regex extraction
+  const settings = useSettingsStore.getState();
+  const configured = providerChain.filter(provider => provider !== 'GEMINI' || settings.geminiApiKey || import.meta.env.VITE_GEMINI_API_KEY);
+  if (!configured.length) throw new Error('Add a Gemini API key or select an available provider in Settings.');
+  const prompt = type === 'CHAPTER_END' ? 'Create a chapter review.' : 'Create study activities for this passage.';
+  const failures = providerChain.includes('GEMINI') && !configured.includes('GEMINI')
+    ? ['Gemini requires an API key in Settings'] : [];
+  for (const provider of configured) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        JSON.parse(cleanedResponse);
-      } catch {
-        const jsonMatch = cleanedResponse.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          cleanedResponse = jsonMatch[0];
+        return parseActivities(await tryProvider(provider, mode, data, prompt));
+      } catch (error) {
+        const status = Number(error.status) || 0;
+        const temporary = [408, 500, 502, 503, 504].includes(status);
+        console.warn('Activity request failed', { provider, status, attempt: attempt + 1 });
+        if (temporary && attempt === 0) {
+          await new Promise(resolve => setTimeout(resolve, 750));
+          continue;
         }
-      }
-
-      let dataJSON;
-      try {
-        dataJSON = JSON.parse(cleanedResponse);
-      } catch (parseError) {
-        console.warn(`JSON parse error for ${provider}: ${parseError.message}`);
-        throw new Error(`Invalid JSON response from ${provider}: ${parseError.message}`);
-      }
-
-      // Visual Concept Processing
-      if (dataJSON.visual_concept) {
-        if (!dataJSON.quiz) dataJSON.quiz = [];
-        dataJSON.quiz.push({
-          type: 'visual',
-          question: "What concept does this image represent?",
-          answer: (dataJSON.summary_bullet_points && dataJSON.summary_bullet_points[0]) || "Key Concept",
-          image_prompt: dataJSON.visual_concept
-        });
-      }
-
-      return dataJSON;
-
-    } catch (error) {
-      console.warn(`${provider} failed: ${error.message}`);
-      lastError = error;
-
-      if (provider === providerChain[providerChain.length - 1]) {
-        console.error('All AI providers failed. Last error:', lastError);
-        return null;
+        const reason = status === 429 ? 'quota or rate limit reached' :
+          [400, 401, 403].includes(status) ? 'check the provider key and access in Settings' :
+          status === 404 ? 'configured model unavailable' :
+          error.name === 'AbortError' ? 'request timed out, try a shorter passage' :
+          String(error?.message).startsWith('The provider returned') ? error.message : 'request failed, check connectivity and provider availability';
+        failures.push(provider + ' — ' + reason);
+        break;
       }
     }
   }
-
-  console.error('All AI providers failed.');
-  return null;
+  throw new Error(failures.join(' • '));
 };

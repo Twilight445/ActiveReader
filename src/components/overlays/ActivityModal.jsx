@@ -1,20 +1,18 @@
 import React, { useState } from 'react';
 import { X, Trophy, RefreshCw, Star, CheckCircle } from 'lucide-react';
-import QuizCard from '../activities/QuizCard';
-import ConceptMap from '../activities/ConceptMap';
-import NanoFlashcard from '../activities/NanoFlashcard';
+import SavedActivity from '../activities/SavedActivity';
 import useAppStore from '../../store/useAppStore';
 
-const ActivityModal = ({ activity, bookId, onClose }) => {
+const ActivityModal = ({ activity, onClose }) => {
   const [isCompleted, setIsCompleted] = useState(false);
-  const [successScore, setSuccessScore] = useState(0);
+
   const { addXP } = useAppStore();
 
   if (!activity) return null;
 
   const handleNext = (wasCorrect) => {
     if (wasCorrect) {
-      setSuccessScore(prev => prev + 10);
+
       addXP(5); // Small reward for replaying!
     }
     setIsCompleted(true);
@@ -22,7 +20,7 @@ const ActivityModal = ({ activity, bookId, onClose }) => {
 
   const handleReset = () => {
     setIsCompleted(false);
-    setSuccessScore(0);
+
   };
 
   return (
@@ -89,13 +87,7 @@ const ActivityModal = ({ activity, bookId, onClose }) => {
         ) : (
           /* Render the Specific Interactive Activity Component */
           <div className="w-full flex justify-center transform scale-95 sm:scale-100 transition-transform">
-            {activity.type === 'concept_map' ? (
-              <ConceptMap data={activity} onNext={() => handleNext(true)} />
-            ) : activity.type === 'visual' ? (
-              <NanoFlashcard data={activity} onNext={handleNext} />
-            ) : (
-              <QuizCard data={activity} onNext={handleNext} />
-            )}
+            <SavedActivity data={activity} onNext={handleNext} />
           </div>
         )}
       </div>

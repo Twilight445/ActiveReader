@@ -1,6 +1,6 @@
 # Firebase Setup Guide for SocSci Flow
 
-Since you chose the **No Login** method, we need to set up Firebase in "Test Mode" so your app can read/write data using just your Sync Key.
+ActiveReader uses a sync key as a Firestore document path. Anyone with database access can supply a path. Use a dedicated development project with disposable data when testing this flow. Production per-user access requires Firebase Authentication and owner-scoped security rules.
 
 ## Step 1: Create Project
 1. Go to [Firebase Console](https://console.firebase.google.com/).
@@ -13,9 +13,7 @@ Since you chose the **No Login** method, we need to set up Firebase in "Test Mod
 1. In the left sidebar, click **Build** -> **Firestore Database**.
 2. Click **Create Database**.
 3. Choose location (default is fine).
-4. **IMPORTANT**: Select **"Start in Test Mode"**.
-   - This allows anyone with your app code to write data (which is what we need for the "No Login" approach).
-   - *Note: Firebase will warn you about security rules expiring in 30 days. You can update them later to allow permanent access.*
+4. For temporary development testing, select **Test Mode** in the dedicated development project. Its open rules expire. Keep production database access restricted.
 
 ## Step 3: Get API Keys
 1. In the Project Overview (gear icon ⚙️ next to "Project Overview"), click **Project settings**.
@@ -26,22 +24,7 @@ Since you chose the **No Login** method, we need to set up Firebase in "Test Mod
 6. **COPY** only the object content inside the brackets.
 
 ## Step 4: Connect to App
-1. Open `src/firebase.js` in VS Code.
-2. Replace the `firebaseConfig` object with the one you copied.
-
-Example:
-```javascript
-const firebaseConfig = {
-  apiKey: "AIzaSyD-Your-Actual-Key-Here",
-  authDomain: "your-project.firebaseapp.com",
-  projectId: "your-project",
-  storageBucket: "your-project.appspot.com",
-  messagingSenderId: "123456789",
-  appId: "1:123456789:web:abcdef123456"
-};
-```
-3. Save the file.
-4. Restart your app terminal (`Ctrl+C`, then `npm run dev`) to ensure it picks up the changes.
+Set the six `VITE_FIREBASE_*` variables listed in the README to the values from your Firebase web app configuration. Restart Vite or rebuild the deployment after changing them.
 
 ## Step 5: Test It
 1. Open your app.

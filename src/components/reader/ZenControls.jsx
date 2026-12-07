@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ArrowLeft, Type, Palette, Bookmark, Settings, Sun, Moon, BookOpen, X, Minus, Plus, AlignLeft, AlignCenter, Eye, Brain, Clock, List } from 'lucide-react';
 import useSettingsStore from '../../store/useSettingsStore';
 import useAppStore from '../../store/useAppStore';
 
 const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNavigateToPage, scale, setScale }) => {
     const [activePanel, setActivePanel] = useState(null); // 'typography' | 'theme' | 'study' | 'chapters' | null
-    const [autoHideTimer, setAutoHideTimer] = useState(null);
+    const autoHideTimer = useRef(null);
 
     // Settings
     const {
@@ -13,7 +13,7 @@ const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNaviga
         readerFont, setReaderFont,
         fontSize, setFontSize,
         lineHeight, setLineHeight,
-        marginSize, setMarginSize
+
     } = useSettingsStore();
 
     // App Data for Bookmarks
@@ -37,13 +37,13 @@ const ZenControls = ({ visible, onClose, currentPage, numPages, onBack, onNaviga
             const timer = setTimeout(() => {
                 onClose();
             }, 3000);
-            setAutoHideTimer(timer);
+            autoHideTimer.current = timer;
             return () => clearTimeout(timer);
         }
     }, [visible, activePanel, onClose]);
 
     const cancelAutoHide = () => {
-        if (autoHideTimer) clearTimeout(autoHideTimer);
+        clearTimeout(autoHideTimer.current);
     };
 
     if (!visible) return null;

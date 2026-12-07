@@ -6,26 +6,23 @@ import useAppStore from '../../store/useAppStore';
  * ActiveRecallInput - A premium text editor for user-generated summaries
  * Features auto bullet-point insertion and beautiful styling
  */
-const ActiveRecallInput = ({ bookId, pageNumber, onComplete, customFooter }) => {
+const ActiveRecallInput = ({ bookId, pageNumber, onComplete = null, customFooter }) => {
     const [text, setText] = useState('• ');
     const [isSaved, setIsSaved] = useState(false);
-    const [charCount, setCharCount] = useState(0);
+
     const textareaRef = useRef(null);
     const addUserSummary = useAppStore((state) => state.addUserSummary);
 
     // Focus textarea on mount
     useEffect(() => {
-        if (textareaRef.current) {
+        if (textareaRef.current && window.matchMedia("(pointer: fine)").matches) {
             textareaRef.current.focus();
             // Move cursor to end
-            textareaRef.current.setSelectionRange(text.length, text.length);
+            textareaRef.current.setSelectionRange(textareaRef.current.value.length, textareaRef.current.value.length);
         }
     }, []);
 
-    // Update char count
-    useEffect(() => {
-        setCharCount(text.replace(/[•\-\s]/g, '').length);
-    }, [text]);
+    const charCount = text.replace(/[•\s-]/g, '').length;
 
     const handleKeyDown = (e) => {
         if (e.key === 'Enter') {

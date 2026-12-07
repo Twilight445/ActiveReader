@@ -1,16 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { CheckCircle, XCircle, AlertTriangle, ChevronRight } from 'lucide-react';
 
-const QuizCard = ({ data, onNext }) => {
-  const [selected, setSelected] = useState(null);
-  const [isCorrect, setIsCorrect] = useState(null);
-
-  // Reset state when new question arrives
-  useEffect(() => {
-    setSelected(null);
-    setIsCorrect(null);
-  }, [data]);
-
+const QuizCard = ({ data, onNext, initialAnswer = null, onAnswer = null }) => {
+  const [selected, setSelected] = useState(initialAnswer);
   // --- CRASH PREVENTION ---
   // If the AI sends bad data (no question or no options), we skip it safely.
   if (!data || !data.options || !Array.isArray(data.options)) {
@@ -31,39 +23,38 @@ const QuizCard = ({ data, onNext }) => {
   }
   // ------------------------
 
+  // Older notebooks may store an answer letter instead of the option text.
+  const options = data.options.filter(option => typeof option === 'string');
+  const answer = typeof data.answer === 'string' ? data.answer.trim() : '';
+  const correctOption = options.find(option => option.toLowerCase() === answer.toLowerCase()) ||
+    (/^[A-Z]$/i.test(answer) ? options[answer.toUpperCase().charCodeAt(0) - 65] : undefined);
   const handleSelect = (option) => {
     if (selected) return;
     setSelected(option);
 
-    // Loose matching for robustness
-    const correct =
-      option === data.answer ||
-      (data.answer && option.toLowerCase().startsWith(data.answer.toLowerCase()));
-
-    setIsCorrect(correct);
-    // Removed auto-advance - user must click Next button
+    onAnswer?.(option);
   };
 
   const handleNextClick = () => {
     if (selected !== null) {
-      onNext(isCorrect);
+      onNext(selected === correctOption);
     }
   };
 
   return (
-    <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-300">
+    <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden ">
       <div className="bg-accent p-6 text-white text-center">
         <h3 className="text-xl font-bold">Quick Check</h3>
         <p className="text-white/80 text-sm">Test your retention</p>
       </div>
 
-      <div className="p-8 max-h-[60vh] overflow-y-auto">
+      <div className="p-4 sm:p-8 max-h-[65dvh] overflow-y-auto">
         <h2 className="text-xl font-semibold text-gray-800 mb-6 leading-relaxed">
           {data.question}
         </h2>
 
         <div className="space-y-3">
-          {data.options.map((opt, idx) => (
+          {options.map((opt, idx) => (
             <button
               key={idx}
               onClick={() => handleSelect(opt)}
@@ -71,7 +62,7 @@ const QuizCard = ({ data, onNext }) => {
               className={`w-full p-4 rounded-xl text-left border-2 transition-all flex justify-between items-center relative
                 ${selected === null
                   ? 'border-gray-200 hover:border-accent hover:bg-orange-50'
-                  : opt === data.answer || (data.answer && opt.toLowerCase().startsWith(data.answer.toLowerCase()))
+                  : opt === correctOption
                     ? 'border-green-500 bg-green-50' // Highlight correct answer always after selection
                     : selected === opt
                       ? 'border-red-500 bg-red-50' // Highlight wrong answer only if selected
@@ -80,12 +71,12 @@ const QuizCard = ({ data, onNext }) => {
               `}
             >
               <span className="font-medium pr-8">{opt}</span>
-              {selected !== null && (opt === data.answer || (data.answer && opt.toLowerCase().startsWith(data.answer.toLowerCase()))) && (
+              {selected !== null && (opt === correctOption) && (
                 <div className="absolute right-4">
                   <CheckCircle className="text-green-600 animate-in zoom-in" />
                 </div>
               )}
-              {selected === opt && !(opt === data.answer || (data.answer && opt.toLowerCase().startsWith(data.answer.toLowerCase()))) && (
+              {selected === opt && !(opt === correctOption) && (
                 <div className="absolute right-4">
                   <XCircle className="text-red-600 animate-in zoom-in" />
                 </div>

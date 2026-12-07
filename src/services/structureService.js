@@ -57,11 +57,6 @@ export const getPdfOutline = async (fileBlob) => {
  * Extracts first 10 pages text -> AI -> JSON Structure.
  */
 export const analyzeTextStructure = async (fileBlob) => {
-    // 1. Check Outline first (Fastest/Most Reliable)
-    const builtIn = await getPdfOutline(fileBlob);
-    if (builtIn) return builtIn;
-
-
     // 2. Extract first 10 pages
     const text = await extractTextFromRange(fileBlob, 1, 10);
     if (!text || text.length < 100) return null; // Scanned or empty
@@ -104,7 +99,7 @@ export const analyzeTextStructure = async (fileBlob) => {
                     continue;
                 }
                 const genAI = new GoogleGenerativeAI(key);
-                const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+                const model = genAI.getGenerativeModel({ model: import.meta.env.VITE_GEMINI_MODEL || "gemini-2.5-flash" });
                 const result = await model.generateContent([prompt, text]);
                 const response = await result.response;
                 responseText = response.text();
@@ -122,7 +117,7 @@ export const analyzeTextStructure = async (fileBlob) => {
             return json;
 
         } catch (e) {
-            console.warn(`Structure analysis failed with ${provider}:`, e.message);
+            console.warn(`Structure analysis failed with ${provider}:`, e.status || "unavailable");
             // Continue to next provider
         }
     }

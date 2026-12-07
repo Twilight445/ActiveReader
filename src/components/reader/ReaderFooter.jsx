@@ -21,7 +21,7 @@ const ReaderFooter = ({
   if (zenMode) return null;
 
   const displayPage = scrubberValue !== null ? scrubberValue : currentPage;
-  const progress = numPages ? ((currentPage - 1) / (numPages - 1)) * 100 : 0;
+  const progress = numPages > 1 ? ((currentPage - 1) / (numPages - 1)) * 100 : 0;
 
   return (
     <>

@@ -4,13 +4,13 @@ import useAppStore from '../../store/useAppStore';
 import ActiveRecallInput from '../activities/ActiveRecallInput';
 
 const CheckpointPrompt = ({ show, onStartActivity, onSkip, page, isGenerating, hasReadyActivities, onOpenActivity }) => {
-  const { addUserSummary, activeBook } = useAppStore();
+  const { activeBook } = useAppStore();
   const [isMinimized, setIsMinimized] = useState(false);
 
   if (!show) return null;
 
   // Custom Footer renderer for ActiveRecallInput
-  const renderFooter = ({ text, isSaved, handleSave, charCount }) => {
+  const renderFooter = ({ handleSave, charCount }) => {
     // STATE 1: GENERATING (Background)
     if (isGenerating) {
       return (

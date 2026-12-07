@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/freepik-api/ai/text-to-image", "destination": "https://api.freepik.com/v1/ai/text-to-image" }
+  ]
+}

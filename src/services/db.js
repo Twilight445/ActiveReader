@@ -6,7 +6,7 @@ import { set, get, del } from 'idb-keyval';
 export const localDb = {
   /**
    * @param {string} prefix e.g., 'pdf' or 'epub'
-   * @param {string} id The book ID
+   * @param {string|number} id The book ID
    * @param {Blob|File} file The file content
    */
   saveBookFile: async (prefix, id, file) => {
@@ -16,7 +16,7 @@ export const localDb = {
 
   /**
    * @param {string} prefix e.g., 'pdf' or 'epub'
-   * @param {string} id The book ID
+   * @param {string|number} id The book ID
    * @returns {Promise<Blob|File|undefined>}
    */
   getBookFile: async (prefix, id) => {
@@ -26,7 +26,7 @@ export const localDb = {
 
   /**
    * @param {string} prefix e.g., 'pdf' or 'epub'
-   * @param {string} id The book ID
+   * @param {string|number} id The book ID
    */
   deleteBookFile: async (prefix, id) => {
     const key = `${prefix.toLowerCase()}_${id}`;

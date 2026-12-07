@@ -2,8 +2,46 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { localDb } from '../services/db';
 import { db } from '../firebase';
-import { collection, doc, setDoc, getDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, setDoc, deleteDoc, onSnapshot, arrayUnion, arrayRemove } from 'firebase/firestore';
 import useSettingsStore from './useSettingsStore';
+
+import { favoriteKey } from '../services/notebookActivities';
+
+const itemKey = (type, item) => type === 'questions' ? favoriteKey(item) : String(item.id);
+
+function syncItemChange(type, items, removed) {
+  const [item] = items;
+  const syncId = useSettingsStore.getState().syncId;
+  if (!syncId || item?.bookId == null) return;
+  const bookId = String(item.bookId);
+  const ref = doc(db, 'sync_users', syncId, 'book_data', bookId + '_' + type);
+  const keys = items.map(entry => itemKey(type, entry));
+  // Keep a deletion marker so another device's cached copy cannot restore the item.
+  void setDoc(ref, {
+    type, bookId,
+    items: removed ? arrayRemove(...items) : arrayUnion(...items),
+    removedKeys: removed ? arrayUnion(...keys) : arrayRemove(...keys)
+  }, { merge: true }).catch(error => console.warn('Annotation sync failed', { type, code: error.code }));
+}
+
+const progressTimers = new Map();
+
+function queueProgressSync(book, getState) {
+  const syncId = useSettingsStore.getState().syncId;
+  if (!syncId) return;
+  const bookId = String(book.id);
+  clearTimeout(progressTimers.get(bookId));
+  progressTimers.set(bookId, setTimeout(() => {
+    progressTimers.delete(bookId);
+    if (useSettingsStore.getState().syncId !== syncId ||
+        !getState().library.some(entry => String(entry.id) === bookId)) return;
+    const { progress, totalPages, epubLocation } = book;
+    const fields = { progress, totalPages, lastRead: new Date().toISOString() };
+    if (epubLocation != null) Object.assign(fields, { epubLocation });
+    void setDoc(doc(db, 'sync_users', syncId, 'books', bookId), fields, { merge: true })
+      .catch(error => console.warn('Progress sync failed', { code: error.code }));
+  }, 400));
+}
 
 const useAppStore = create(
   persist(
@@ -55,7 +93,7 @@ const useAppStore = create(
       isSyncing: false, // <--- New State
 
       // ... (Keep Actions: setScreen, toggleActivity, etc.) ...
-      setScreen: (screen) => set({ currentScreen: screen }),
+      setScreen: (screen) => set({ currentScreen: screen, isActivityOpen: false }),
       toggleActivity: (isOpen) => set({ isActivityOpen: isOpen }),
       toggleDarkMode: () => set((state) => ({ darkMode: !state.darkMode })),
 
@@ -76,32 +114,31 @@ const useAppStore = create(
       },
       resolveMistake: (q) => { set(s => ({ mistakes: s.mistakes.filter(m => m.question !== q) })); get().saveUserDataToCloud(); },
       toggleFavorite: (i) => {
-        set(s => {
-          const id = i.question || i.title || i.mermaid_code;
-          const exists = s.favorites.find(f => (f.question || f.title || f.mermaid_code) === id);
-          if (exists) {
-            return { favorites: s.favorites.filter(f => (f.question || f.title || f.mermaid_code) !== id) };
-          } else {
-            const bookId = get().activeBook?.id?.toString();
-            return { favorites: [...s.favorites, { ...i, bookId: i.bookId || bookId }] };
-          }
-        });
-        get().saveUserDataToCloud();
+        const incoming = { ...i, bookId: i.bookId ?? get().activeBook?.id?.toString() };
+        const key = favoriteKey(incoming);
+        const existing = get().favorites.find(item => favoriteKey(item) === key);
+        set(state => ({ favorites: existing
+          ? state.favorites.filter(item => favoriteKey(item) !== key)
+          : [...state.favorites, incoming] }));
+        syncItemChange('questions', [existing || incoming], !!existing);
       },
 
       addMultipleFavorites: (items) => {
         const bookId = get().activeBook?.id?.toString();
+        const additions = [];
         set(state => {
           const newFavs = [...state.favorites];
           items.forEach(item => {
-            const id = item.question || item.title || item.mermaid_code;
-            if (!newFavs.some(f => (f.question || f.title || f.mermaid_code) === id)) {
-              newFavs.push({ ...item, bookId: item.bookId || bookId });
+            const id = favoriteKey(item, bookId);
+            if (!newFavs.some(f => favoriteKey(f) === id)) {
+              const favorite = { ...item, bookId: item.bookId || bookId };
+              newFavs.push(favorite);
+              additions.push(favorite);
             }
           });
           return { favorites: newFavs };
         });
-        get().saveUserDataToCloud();
+        syncItemChange("questions", additions, false);
       },
 
       // --- 1. LOCAL UPLOAD (Offline) ---
@@ -140,14 +177,16 @@ const useAppStore = create(
         try {
           // 1. Save File Locally (since we can't use Cloud Storage)
           const bookId = Date.now().toString();
-          await localDb.saveBookFile('pdf', bookId, file);
+          const format = file.name.toLowerCase().endsWith('.epub') ? 'EPUB' : 'PDF';
+          await localDb.saveBookFile(format, bookId, file);
 
           // 2. Create Book Object
           const newBook = {
             id: bookId,
             title: file.name,
             type: 'LOCAL', // Treat as local so we look in IDB
-            url: null,     // No cloud URL
+            format,
+            url: null,
             progress: 1,
             totalPages: 0,
             lastRead: new Date().toISOString()
@@ -182,14 +221,14 @@ const useAppStore = create(
         set({ isSyncing: true });
         try {
           // 1. Sync User Stats
-          await get().saveUserDataToCloud();
+          await get().saveUserDataToCloud(undefined, true);
 
           // 2. Sync ALL Books
           const books = state.library;
           console.log(`Syncing ${books.length} books...`);
 
           for (const book of books) {
-            await get().saveUserDataToCloud(book.id.toString());
+            await get().saveUserDataToCloud(book.id.toString(), true);
           }
 
           setTimeout(() => {
@@ -218,7 +257,7 @@ const useAppStore = create(
             let incomingHighlights = [];
             let incomingSummaries = [];
             let incomingFavorites = [];
-            let incomingGallery = [];
+
 
             cloudBooks.forEach(cBook => {
               const cId = cBook.id.toString();
@@ -228,11 +267,11 @@ const useAppStore = create(
               if (cBook.questions) incomingFavorites.push(...cBook.questions);
 
               // Find strict match by ID or fuzzy match by Title
-              const existingIdx = newLib.findIndex(b => b.id.toString() === cId || b.title === cBook.title);
+              const existingIdx = newLib.findIndex(b => b.id.toString() === cId);
 
               if (existingIdx >= 0) {
                 const existing = newLib[existingIdx];
-                newLib[existingIdx] = { ...existing, ...cBook, fileData: existing.fileData };
+                newLib[existingIdx] = { ...existing, ...cBook, id: existing.id, fileData: existing.fileData };
               } else {
                 newLib.push(cBook);
               }
@@ -240,7 +279,7 @@ const useAppStore = create(
 
             // Merge & Dedupe function using Maps for O(N) performance
             const dedupeById = (arr) => Array.from(new Map(arr.map(item => [item.id, item])).values());
-            const dedupeFavorites = (arr) => Array.from(new Map(arr.map(item => [item.id || item.question, item])).values());
+            const dedupeFavorites = (arr) => Array.from(new Map(arr.map(item => [favoriteKey(item), item])).values());
 
             const mergedHighlights = dedupeById([...state.highlights, ...incomingHighlights]);
             const mergedSummaries = dedupeById([...state.userSummaries, ...incomingSummaries]);
@@ -270,20 +309,24 @@ const useAppStore = create(
             let incomingSummaries = [];
             let incomingFavorites = [];
 
+            const deleted = new Set();
+            const marker = (type, bookId, key) => JSON.stringify([type, String(bookId), key]);
+            const visible = (type, item) => !deleted.has(marker(type, item.bookId, itemKey(type, item)));
             snapshot.forEach(docSnap => {
               const data = docSnap.data();
+              for (const key of data.removedKeys || []) deleted.add(marker(data.type, data.bookId, key));
               if (data.type === 'highlights' && data.items) incomingHighlights.push(...data.items);
               if (data.type === 'summaries' && data.items) incomingSummaries.push(...data.items);
               if (data.type === 'questions' && data.items) incomingFavorites.push(...data.items);
             });
 
             const dedupeById = (arr) => Array.from(new Map(arr.map(item => [item.id, item])).values());
-            const dedupeFavorites = (arr) => Array.from(new Map(arr.map(item => [item.id || item.question, item])).values());
+            const dedupeFavorites = (arr) => Array.from(new Map(arr.map(item => [favoriteKey(item), item])).values());
 
             return {
-              highlights: dedupeById([...state.highlights, ...incomingHighlights]),
-              userSummaries: dedupeById([...state.userSummaries, ...incomingSummaries]),
-              favorites: dedupeFavorites([...state.favorites, ...incomingFavorites])
+              highlights: dedupeById([...state.highlights, ...incomingHighlights].filter(item => visible("highlights", item))),
+              userSummaries: dedupeById([...state.userSummaries, ...incomingSummaries].filter(item => visible("summaries", item))),
+              favorites: dedupeFavorites([...state.favorites, ...incomingFavorites].filter(item => visible("questions", item)))
             };
           });
         }, (error) => {
@@ -310,7 +353,7 @@ const useAppStore = create(
         };
       },
 
-      saveUserDataToCloud: async (targetBookId) => {
+      saveUserDataToCloud: async (targetBookId, reportFailure = false) => {
         const state = get();
         const syncId = useSettingsStore.getState().syncId;
         if (!syncId) return;
@@ -325,45 +368,45 @@ const useAppStore = create(
           }, { merge: true });
 
           // Save Book Data
-          const bookId = targetBookId || (state.activeBook ? state.activeBook.id.toString() : null);
+          const bookId = targetBookId?.toString() || (state.activeBook ? state.activeBook.id.toString() : null);
           if (bookId) {
             const bookMeta = state.library.find(b => b.id.toString() === bookId);
             if (!bookMeta) return;
 
-            const { fileData, ...cleanBook } = bookMeta;
+            const cleanBook = Object.fromEntries(Object.entries(bookMeta).filter(([key, value]) => key !== 'fileData' && value !== undefined));
 
             // Prepare data for sync (excluding arrays to prevent 1MB limit)
             const bookData = {
               ...cleanBook,
+              highlights: null,
+              summaries: null,
+              questions: null,
               lastRead: new Date().toISOString()
             };
             
-            // Delete old array fields from the book document to clear up space
-            bookData.highlights = null;
-            bookData.summaries = null;
-            bookData.questions = null;
 
             await setDoc(doc(db, "sync_users", syncId, "books", bookId), bookData, { merge: true });
 
             // Save arrays in separate documents
             const highlights = state.highlights.filter(h => h.bookId?.toString() === bookId);
             if (highlights.length > 0) {
-              await setDoc(doc(db, "sync_users", syncId, "book_data", `${bookId}_highlights`), { type: 'highlights', bookId, items: highlights }, { merge: true });
+              await setDoc(doc(db, "sync_users", syncId, "book_data", `${bookId}_highlights`), { type: 'highlights', bookId, items: arrayUnion(...highlights) }, { merge: true });
             }
 
             const summaries = state.userSummaries.filter(s => s.bookId?.toString() === bookId);
             if (summaries.length > 0) {
-              await setDoc(doc(db, "sync_users", syncId, "book_data", `${bookId}_summaries`), { type: 'summaries', bookId, items: summaries }, { merge: true });
+              await setDoc(doc(db, "sync_users", syncId, "book_data", `${bookId}_summaries`), { type: 'summaries', bookId, items: arrayUnion(...summaries) }, { merge: true });
             }
 
             const questions = state.favorites.filter(f => f.bookId?.toString() === bookId);
             if (questions.length > 0) {
-              await setDoc(doc(db, "sync_users", syncId, "book_data", `${bookId}_questions`), { type: 'questions', bookId, items: questions }, { merge: true });
+              await setDoc(doc(db, "sync_users", syncId, "book_data", `${bookId}_questions`), { type: 'questions', bookId, items: arrayUnion(...questions) }, { merge: true });
             }
 
             console.log(`Cloud Sync Success for Book: ${bookId} (Chunked Data)`);
           }
         } catch (e) {
+          if (reportFailure) throw e;
           // Enhanced error handling for size limit
           if (e.message && e.message.includes('exceeds the maximum allowed size')) {
             console.error('Cloud Sync Error: Document too large. Try removing some favorites or highlights.');
@@ -385,7 +428,8 @@ const useAppStore = create(
             set({ activeBook: book });
           } else {
             const storagePrefix = book.format === 'EPUB' ? 'epub' : 'pdf';
-            const fileBlob = await localDb.getBookFile(storagePrefix, bookId);
+            const fileBlob = await localDb.getBookFile(storagePrefix, bookId).catch(() => null);
+            if (get().activeBook?.id !== bookId || get().currentScreen !== 'READER') return;
             if (fileBlob) set({ activeBook: { ...book, fileData: fileBlob } });
             else {
               // Local file missing strategy: Don't boot to dashboard.
@@ -411,6 +455,8 @@ const useAppStore = create(
       },
 
       deleteBook: async (bookId) => {
+        clearTimeout(progressTimers.get(String(bookId)));
+        progressTimers.delete(String(bookId));
         const state = get();
         const book = state.library.find(b => b.id === bookId);
 
@@ -448,7 +494,10 @@ const useAppStore = create(
           totalPages: total || state.activeBook.totalPages,
           epubLocation: epubLocation !== undefined ? epubLocation : state.activeBook.epubLocation
         };
-        const updatedLibrary = state.library.map((b) => b.id === updatedBook.id ? updatedBook : b);
+        const updatedLibrary = state.library.map(b => String(b.id) === String(updatedBook.id)
+          ? { ...b, progress: updatedBook.progress, totalPages: updatedBook.totalPages, epubLocation: updatedBook.epubLocation }
+          : b);
+        queueProgressSync(updatedBook, get);
         return { activeBook: updatedBook, library: updatedLibrary };
       }),
 
@@ -456,22 +505,24 @@ const useAppStore = create(
         set((state) => {
           if (!state.activeBook) return {};
           const updatedBook = { ...state.activeBook, structure };
-          const updatedLibrary = state.library.map((b) => b.id === updatedBook.id ? updatedBook : b);
+          const updatedLibrary = state.library.map(b => String(b.id) === String(updatedBook.id) ? { ...b, structure } : b);
           return { activeBook: updatedBook, library: updatedLibrary };
         });
         get().saveUserDataToCloud();
       },
       addHighlight: (text, color, page, bookId, rect) => { set((state) => ({ highlights: [...state.highlights, { id: Date.now(), bookId, text, color, page, rect, date: new Date().toISOString() }] })); get().saveUserDataToCloud(bookId); },
       deleteHighlight: (id) => {
-        const bookId = get().activeBook?.id;
-        set((state) => ({ highlights: state.highlights.filter(h => h.id !== id) }));
-        if (bookId) get().saveUserDataToCloud(bookId);
+        const item = get().highlights.find(entry => entry.id === id);
+        if (!item) return;
+        set(state => ({ highlights: state.highlights.filter(entry => entry.id !== id) }));
+        syncItemChange('highlights', [item], true);
       },
       addUserSummary: (summary, page, bookId) => { set((state) => ({ userSummaries: [...state.userSummaries, { id: Date.now(), bookId, summary, page, date: new Date().toISOString() }] })); get().saveUserDataToCloud(bookId); },
       deleteUserSummary: (id) => {
-        const bookId = get().activeBook?.id;
-        set((state) => ({ userSummaries: state.userSummaries.filter(s => s.id !== id) }));
-        if (bookId) get().saveUserDataToCloud(bookId);
+        const item = get().userSummaries.find(entry => entry.id === id);
+        if (!item) return;
+        set(state => ({ userSummaries: state.userSummaries.filter(entry => entry.id !== id) }));
+        syncItemChange('summaries', [item], true);
       },
     }),
     {

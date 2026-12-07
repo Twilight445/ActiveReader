@@ -28,6 +28,7 @@ const generateFreepikImage = async (prompt) => {
         "Content-Type": "application/json",
         "x-freepik-api-key": apiKey
       },
+      signal: AbortSignal.timeout(45000),
       body: JSON.stringify({
         prompt: prompt,
         // The "Classic Fast" endpoint does NOT accept a 'model' parameter.
@@ -37,8 +38,8 @@ const generateFreepikImage = async (prompt) => {
     });
 
     if (!response.ok) {
-      const err = await response.text();
-      throw new Error(`Freepik API Error (${response.status}): ${err}`);
+      console.warn('Freepik request failed', { status: response.status });
+      return null;
     }
 
     const data = await response.json();
@@ -51,13 +52,13 @@ const generateFreepikImage = async (prompt) => {
     throw new Error("No image data returned from Freepik");
 
   } catch (error) {
-    console.error('Freepik Failed:', error);
+    console.warn('Freepik image unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
     return null;
   }
 };
 
 // --- MAIN EXPORT ---
-export const generateImageBackground = async (prompt) => {
+const generateImage = async (prompt) => {
   const { imageGenProvider } = useSettingsStore.getState();
 
 
@@ -73,3 +74,11 @@ export const generateImageBackground = async (prompt) => {
 
   return getFallbackUrl(prompt);
 };
+let lastImage;
+export function generateImageBackground(prompt) {
+  const { imageGenProvider, freepikApiKey } = useSettingsStore.getState();
+  if (lastImage?.prompt === prompt && lastImage.provider === imageGenProvider && lastImage.key === freepikApiKey) return lastImage.result;
+  const result = generateImage(prompt);
+  lastImage = { prompt, provider: imageGenProvider, key: freepikApiKey, result };
+  return result;
+}

@@ -215,7 +215,6 @@ const BookNotebook = ({ book, onClose }) => {
             {activeReplay && (
                 <ActivityModal
                     activity={activeReplay}
-                    bookId={book.id}
                     onClose={() => setActiveReplay(null)}
                 />
             )}

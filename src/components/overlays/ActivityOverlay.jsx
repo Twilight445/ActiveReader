@@ -7,6 +7,7 @@ import useAppStore from '../../store/useAppStore';
 import useSettingsStore from '../../store/useSettingsStore';
 
 // Components
+import { favoriteKey } from '../../services/notebookActivities';
 import QuizCard from '../activities/QuizCard';
 import TimelineGame from '../activities/TimelineGame';
 import NanoFlashcard from '../activities/NanoFlashcard';
@@ -17,6 +18,8 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
   const { enableTimeline } = useSettingsStore();
 
   const [step, setStep] = useState(0);
+  const [answers, setAnswers] = useState({});
+  const results = React.useRef(new Map());
   const [score, setScore] = useState(0);
 
   // Initialize Tasks
@@ -29,7 +32,7 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
       summaryTasks.push({
         type: 'summary',
         title: "Quick Recap",
-        summary: data.short_summary
+        bookId, summary: data.short_summary
       });
     }
 
@@ -76,7 +79,7 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
   // Background Image Loader
   useEffect(() => {
     const visualTaskIndex = tasks.findIndex(t => t.type === 'visual');
-    if (visualTaskIndex !== -1 && !tasks[visualTaskIndex].imageUrl) {
+    if (visualTaskIndex !== -1 && tasks[visualTaskIndex].isLoading) {
       const prompt = tasks[visualTaskIndex].image_prompt;
       generateImageBackground(prompt).then((url) => {
         setTasks(prev => {
@@ -86,26 +89,26 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
         });
       });
     }
-  }, []);
+  }, [tasks]);
 
   const currentTask = tasks[step];
 
   // Check if current item is favorited
   const isSaved = currentTask && favorites.some(f =>
-    (f.question || f.title) === (currentTask.question || currentTask.title)
+    favoriteKey(f) === favoriteKey(currentTask, bookId)
   );
 
   const handleNext = (wasCorrect) => {
-    if (wasCorrect) setScore(s => s + 10);
-    else if (currentTask.type === 'mcq' || !currentTask.type) {
-      addMistake(currentTask);
+    if (!results.current.has(step)) {
+      results.current.set(step, !!wasCorrect);
+      if (!wasCorrect && currentTask.type === 'mcq') addMistake(currentTask);
     }
-
-    if (step < tasks.length - 1) {
-      setStep(s => s + 1);
-    } else {
-      setStep('FINISH');
-      if (wasCorrect) addXP(10);
+    if (step < tasks.length - 1) setStep(step + 1);
+    else {
+      setStep(tasks.length);
+      const earned = [...results.current.values()].filter(Boolean).length * 10;
+      setScore(earned);
+      addXP(earned);
     }
   };
 
@@ -123,7 +126,7 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
     // If user explicitely asked to "store", the icon change confirms storage.
   };
 
-  if (step === 'FINISH') {
+  if (step === tasks.length) {
     return (
       <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
         <div className="bg-white p-10 rounded-3xl text-center max-w-sm w-full shadow-2xl animate-in zoom-in">
@@ -141,13 +144,13 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
   }
 
   return (
-    <div className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-sm overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start py-8 px-4">
+    <div role="dialog" aria-modal="true" aria-label="Study activities" className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-sm overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start py-8 px-4">
 
       {/* TOP CONTROLS - Fixed to Viewport */}
       <div className="fixed top-4 left-4 z-[70] flex gap-3">
         {/* Back Button */}
         <button
-          onClick={handlePrev}
+          aria-label="Previous activity" onClick={handlePrev}
           disabled={step === 0}
           className="p-2 bg-black/40 rounded-full text-white/70 hover:text-white transition disabled:opacity-0 disabled:pointer-events-none backdrop-blur-md"
         >
@@ -158,14 +161,14 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
       <div className="fixed top-4 right-4 z-[70] flex gap-3">
         {/* Save/Favorite Button */}
         <button
-          onClick={handleToggleSave}
+          aria-label="Toggle favorite" onClick={handleToggleSave}
           className={`p-2 rounded-full backdrop-blur-md transition ${isSaved ? 'bg-red-500/20 text-red-500' : 'bg-black/40 text-white/70 hover:text-white hover:bg-black/60'}`}
         >
           <Heart size={24} fill={isSaved ? "currentColor" : "none"} />
         </button>
 
         {/* Close Button */}
-        <button onClick={onClose} className="p-2 bg-black/40 rounded-full text-white/70 hover:text-white backdrop-blur-md hover:bg-black/60 transition">
+        <button aria-label="Close activities" onClick={onClose} className="p-2 bg-black/40 rounded-full text-white/70 hover:text-white backdrop-blur-md hover:bg-black/60 transition">
           <X size={24} />
         </button>
       </div>
@@ -173,10 +176,10 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
       {/* BOTTOM CONTROL - NEXT / SKIP */}
       <div className="fixed bottom-6 right-6 z-[70]">
         <button
-          onClick={() => handleNext(false)}
+          aria-label="Skip activity" onClick={() => handleNext(false)}
           className="bg-black/80 text-white backdrop-blur-md px-6 py-3 rounded-full font-bold flex items-center gap-2 hover:bg-black transition shadow-lg"
         >
-          {step === tasks.length - 1 ? 'Finish' : 'Next'} <ChevronRight size={20} />
+          {step === tasks.length - 1 ? 'Skip and finish' : 'Skip'} <ChevronRight size={20} />
         </button>
       </div>
 
@@ -188,7 +191,7 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
       </div>
 
       {/* MAIN CONTENT SCROLL AREA */}
-      <div className="w-full max-w-5xl min-h-screen pt-20 pb-10 flex flex-col items-center justify-center px-4">
+      <div className="w-full max-w-5xl min-h-[85dvh] pt-12 pb-4 flex flex-col items-center justify-center px-4">
         {currentTask?.type === 'concept_map' ? (
           <ConceptMap data={currentTask} onNext={handleNext} />
         ) : currentTask?.type === 'summary' ? (
@@ -224,7 +227,7 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
                 });
 
                 // If no categorization worked, put all in facts
-                if (dates.length === 0 && events.length === 0) {
+                if (dates.length === 0 && events.length === 0 && facts.length === 0) {
                   lines.forEach(l => facts.push(l.trim().replace(/^[-*•]\s*/, '')));
                 }
 
@@ -309,11 +312,11 @@ const ActivityOverlay = ({ data, bookId, onClose }) => {
             </button>
           </div>
         ) : currentTask?.type === 'timeline' ? (
-          <TimelineGame data={currentTask} onNext={handleNext} />
+          <TimelineGame key={step} data={currentTask} onNext={handleNext} />
         ) : currentTask?.type === 'visual' ? (
           <NanoFlashcard data={currentTask} onNext={handleNext} />
         ) : (
-          <QuizCard data={currentTask} onNext={handleNext} />
+          <QuizCard key={step} initialAnswer={answers[step]} onAnswer={answer => setAnswers(prev => ({ ...prev, [step]: answer }))} data={currentTask} onNext={handleNext} />
         )}
       </div>
     </div>

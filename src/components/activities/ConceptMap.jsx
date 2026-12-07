@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import mermaid from 'mermaid';
 import { Network, CheckCircle, Maximize2, X, ZoomIn, ZoomOut, RotateCcw, Move } from 'lucide-react';
 
 const ConceptMap = ({ data, onNext }) => {
@@ -15,46 +14,21 @@ const ConceptMap = ({ data, onNext }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
 
-  // 1. Initialize & Render
   useEffect(() => {
-    mermaid.initialize({ startOnLoad: true, theme: 'neutral', securityLevel: 'loose' });
-    renderChart(chartRef.current);
-  }, [data]);
-
-  // 2. Handle Fullscreen Render
-  useEffect(() => {
-    if (isFullscreen) {
-      setScale(1.0);
-      setPosition({ x: 0, y: 0 }); // Center it
-      setTimeout(() => {
-        if (modalRef.current) renderChart(modalRef.current);
-      }, 100);
-    }
-  }, [isFullscreen]);
-
-  const renderChart = (element) => {
-    if (element && data.mermaid_code) {
-      try {
-        element.innerHTML = '';
-        const id = `mermaid-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-        mermaid.render(id, data.mermaid_code).then(({ svg }) => {
-          if (element) {
-            element.innerHTML = svg;
-            const svgEl = element.querySelector('svg');
-            if (svgEl) {
-              svgEl.style.height = 'auto';
-              svgEl.style.maxWidth = 'none';
-              svgEl.style.width = '100%';
-            }
-          }
-        }).catch(() => {
-          if (element) element.innerHTML = "<p class='text-red-400 p-4'>Error rendering diagram.</p>";
-        });
-      } catch (err) {
-        if (element) element.innerHTML = "<p class='text-red-400 p-4'>Error rendering diagram.</p>";
-      }
-    }
-  };
+    let active = true;
+    const target = isFullscreen ? modalRef.current : chartRef.current;
+    if (!target || !data.mermaid_code) return;
+    const id = 'map-' + Math.random().toString(36).slice(2);
+    import('mermaid').then(async ({ default: mermaid }) => {
+      if (!active) return;
+      mermaid.initialize({ startOnLoad: false, theme: 'neutral', securityLevel: 'strict' });
+      const { svg } = await mermaid.render(id, data.mermaid_code);
+      if (active) target.innerHTML = svg;
+    }).catch(() => {
+      if (active) target.textContent = 'This diagram could not be displayed.';
+    });
+    return () => { active = false; };
+  }, [data.mermaid_code, isFullscreen]);
 
   // --- ZOOM HANDLER (10% to 1000%) ---
   const handleZoom = (delta) => {

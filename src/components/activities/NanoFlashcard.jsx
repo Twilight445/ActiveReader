@@ -1,9 +1,14 @@
 import React, { useState } from 'react';
+import useAppStore from '../../store/useAppStore';
 import { Eye, Check, Loader2 } from 'lucide-react';
 
 const NanoFlashcard = ({ data, onNext }) => {
   const [isFlipped, setIsFlipped] = useState(false);
 
+  const savedImage = useAppStore(state => state.gallery.find(image =>
+    String(image.bookId) === String(data.bookId) && image.prompt === data.image_prompt && image.url
+  )?.url);
+  const imageUrl = data.imageUrl || savedImage;
   const handleReveal = () => setIsFlipped(true);
   const handleContinue = () => onNext(true);
 
@@ -11,7 +16,7 @@ const NanoFlashcard = ({ data, onNext }) => {
     <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in duration-500">
       <div className="bg-indigo-600 p-6 text-white text-center">
         <h3 className="text-xl font-bold">Visual Memory</h3>
-        <p className="text-white/80 text-sm">Gemini is drawing...</p>
+        <p className="text-white/80 text-sm">Visual recall</p>
       </div>
 
       <div className="p-6 flex flex-col items-center overflow-y-auto max-h-[70vh]">
@@ -25,17 +30,17 @@ const NanoFlashcard = ({ data, onNext }) => {
               <Loader2 size={40} className="animate-spin mx-auto mb-2" />
               <p className="text-xs font-bold uppercase tracking-wider">Generating Art...</p>
             </div>
-          ) : (
+          ) : imageUrl ? (
             <img
-              src={data.imageUrl} // <--- Uses the Blob URL from Hugging Face
+              src={imageUrl} // <--- Uses the Blob URL from Hugging Face
               alt="Mnemonic"
               className="w-full h-full object-cover animate-in fade-in duration-700"
             />
-          )}
+          ) : <p className="p-5">{data.image_prompt}</p>}
 
           {/* Overlay Prompt Text */}
           <div className="absolute bottom-0 left-0 right-0 bg-black/60 text-white p-2 text-xs text-center">
-            {data.image_prompt.slice(0, 60)}...
+            {(data.image_prompt || "").slice(0, 60)}...
           </div>
         </div>
 

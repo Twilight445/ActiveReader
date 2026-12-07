@@ -1,19 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, CheckCircle, RotateCcw } from 'lucide-react';
 
 const TimelineGame = ({ data, onNext }) => {
-  const [items, setItems] = useState([]);
+  const [items, setItems] = useState(() => [...data.events].sort(() => Math.random() - 0.5));
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isCorrect, setIsCorrect] = useState(false);
-
-  // Initialize: Shuffle the correct order to make it a challenge
-  useEffect(() => {
-    if (data && data.events) {
-      const shuffled = [...data.events].sort(() => Math.random() - 0.5);
-      setItems(shuffled);
-      setIsSubmitted(false);
-    }
-  }, [data]);
 
   // Handle moving items up/down
   const moveItem = (index, direction) => {
@@ -42,7 +33,7 @@ const TimelineGame = ({ data, onNext }) => {
 
     // Auto Advance if correct
     if (correct) {
-      setTimeout(() => onNext(true), 2000);
+      onNext(true);
     }
   };
 

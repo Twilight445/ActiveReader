@@ -2,8 +2,8 @@ import React, { useEffect } from 'react';
 import useAppStore from './store/useAppStore';
 import useSettingsStore from './store/useSettingsStore';
 import Dashboard from './components/dashboard/Dashboard';
-import BookViewer from './components/reader/BookViewer';
-import EpubViewer from './components/reader/EpubViewer';
+const BookViewer = React.lazy(() => import('./components/reader/BookViewer'));
+const EpubViewer = React.lazy(() => import('./components/reader/EpubViewer'));
 
 function App() {
   const currentScreen = useAppStore((state) => state.currentScreen);
@@ -14,7 +14,6 @@ function App() {
   // Cloud Sync Initialization
   useEffect(() => {
     if (syncId) {
-      console.log("Initializing Cloud Sync for:", syncId);
       const unsubscribe = initializeSync(syncId);
       return () => unsubscribe && unsubscribe();
     }
@@ -33,7 +32,7 @@ function App() {
       {currentScreen === 'DASHBOARD' ? (
         <Dashboard />
       ) : (
-        renderReader()
+        <React.Suspense fallback={<p role="status" className="p-4">Opening reader…</p>}>{renderReader()}</React.Suspense>
       )}
     </div>
   );

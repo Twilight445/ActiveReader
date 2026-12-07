@@ -50,10 +50,10 @@ A dedicated "Second Brain" for every book:
 
 ## 🛠️ Tech Stack & Architecture
 
-*   **Frontend**: React 18, Vite, Tailwind CSS.
+*   **Frontend**: React 19, Vite, Tailwind CSS.
 *   **State Management**: Zustand (with Persistence & Batched Updates).
 *   **AI Engine**: Google Gemini 2.5 Flash (via `google-generative-ai` SDK).
-*   **Backend / Sync**: Firebase Firestore & Auth.
+*   **Backend / Sync**: Firebase Firestore with a user-entered sync key.
 *   **PDF Core**: `react-pdf` with custom canvas layers.
 *   **Visualizations**: `mermaid` (Graphs), `framer-motion` (Animations).
 
@@ -62,17 +62,17 @@ A dedicated "Second Brain" for every book:
 ## 🚀 Getting Started
 
 ### 1. Prerequisites
-*   Node.js (v18+)
+*   Node.js 22.12+
 *   npm or yarn
 
 ### 2. Installation
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/socsci-flow.git
+git clone https://github.com/Twilight445/ActiveReader.git
 
 # Enter directory
-cd socsci-flow
+cd ActiveReader
 
 # Install dependencies
 npm install
@@ -101,7 +101,7 @@ VITE_FIREBASE_APP_ID=your_app_id
 npm run dev
 ```
 
-Open `http://localhost:5173` to start reading!
+Open `http://localhost:5176` to start reading!
 
 ---
 
@@ -117,3 +117,12 @@ We welcome contributions! Please fork the repo and create a Pull Request.
 ---
 
 **Built with ❤️ for Students.**
+
+
+## Verification and deployment
+
+Run `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`. Deploy the generated `dist/` directory. Vercel uses the included Freepik rewrite. Other hosts need an equivalent route for Freepik image generation.
+
+Readers can enter provider keys in Settings. Vite embeds `VITE_*` variables in the public client bundle, so use per-user keys for a shared deployment. Set `VITE_GEMINI_MODEL` at build time to select a Gemini model enabled for your account. Open the Firebase setup guide before enabling cloud sync with personal data.
+
+The browser regression test exercises desktop reading, mobile quiz generation, provider failures, and scanned PDFs using generated books and simulated AI responses. With Python packages `playwright` and `reportlab` installed, run `playwright install chromium`, build the app, then run `python tests/browser_smoke.py`. Set `CHROMIUM_PATH` to use an existing Chromium executable.

@@ -1,17 +1,17 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Book, Plus, Trophy, Flame, Trash2, UploadCloud, BrainCircuit, X, Heart, Moon, Sun, Highlighter, FileText, Smartphone, Cloud, Loader2, RefreshCw, Settings, Image as ImageIcon } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
 
 // Activity Components
 import QuizCard from '../activities/QuizCard';
-import NanoFlashcard from '../activities/NanoFlashcard';
-import ConceptMap from '../activities/ConceptMap';
+import SavedActivity from '../activities/SavedActivity';
+import { favoriteKey } from '../../services/notebookActivities';
 import SettingsOverlay from '../overlays/SettingsOverlay';
 import BookNotebook from '../overlays/BookNotebook';
 
 const Dashboard = () => {
   const {
-    xp, level, streak, library, mistakes, favorites, highlights, userSummaries, gallery, darkMode,
+    level, streak, library, mistakes, favorites, highlights, userSummaries, gallery, darkMode,
     addBookToLibrary, uploadToCloud, syncCloudLibrary, openBook, deleteBook, resolveMistake, addXP, toggleFavorite, toggleDarkMode, deleteHighlight, deleteUserSummary, deleteFromGallery, isUploading, isSyncing
   } = useAppStore();
 
@@ -41,7 +41,7 @@ const Dashboard = () => {
   // Review & Scrapbook Logic
   const handleReviewAnswer = (isCorrect) => {
     if (isCorrect) { resolveMistake(mistakes[reviewIndex].question); addXP(5); }
-    if (reviewIndex < mistakes.length - 1) setReviewIndex(i => i + 1);
+    if (reviewIndex < mistakes.length - 1) setReviewIndex(i => isCorrect ? i : i + 1);
     else { setViewMode(null); setReviewIndex(0); }
   };
   const handleNextFavorite = () => {
@@ -49,10 +49,7 @@ const Dashboard = () => {
     else { setViewMode(null); setReviewIndex(0); }
   };
   const renderFavoriteItem = (item) => {
-    const commonProps = { data: item, onNext: handleNextFavorite };
-    if (item.type === 'concept_map') return <ConceptMap {...commonProps} />;
-    if (item.type === 'visual') return <NanoFlashcard {...commonProps} />;
-    return <QuizCard {...commonProps} />;
+    return <SavedActivity key={item && favoriteKey(item)} data={item} onNext={handleNextFavorite} />;
   };
 
   return (
@@ -66,8 +63,8 @@ const Dashboard = () => {
             <div className={`flex items-center gap-1 px-2 md:px-3 py-1 rounded-full text-xs font-bold ${darkMode ? 'bg-orange-900/50 text-orange-400' : 'bg-orange-100 text-orange-700'}`}><Flame size={14} /> <span>{streak}</span></div>
             <div className={`flex items-center gap-1 px-2 md:px-3 py-1 rounded-full text-xs font-bold ${darkMode ? 'bg-yellow-900/50 text-yellow-400' : 'bg-yellow-100 text-yellow-700'}`}><Trophy size={14} /> <span>{level}</span></div>
           </div>
-          <button onClick={() => setShowSettings(true)} className={`p-2 rounded-full transition ${darkMode ? 'bg-gray-800 text-gray-300 hover:bg-gray-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}><Settings size={18} /></button>
-          <button onClick={toggleDarkMode} className={`p-2 rounded-full transition ${darkMode ? 'bg-gray-800 text-yellow-400 hover:bg-gray-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button>
+          <button aria-label="Settings" onClick={() => setShowSettings(true)} className={`p-2 rounded-full transition ${darkMode ? 'bg-gray-800 text-gray-300 hover:bg-gray-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}><Settings size={18} /></button>
+          <button aria-label="Toggle dark mode" onClick={toggleDarkMode} className={`p-2 rounded-full transition ${darkMode ? 'bg-gray-800 text-yellow-400 hover:bg-gray-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button>
         </div>
       </header>
 
@@ -201,7 +198,7 @@ const Dashboard = () => {
       </main>
 
       {/* --- MODAL --- */}
-      {viewMode && (<div className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-sm flex items-center justify-center p-4"><button onClick={() => setViewMode(null)} className="absolute top-4 right-4 text-white/50 hover:text-white p-2"><X size={28} /></button><div className="w-full max-w-lg flex flex-col items-center"><h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-2">{viewMode === 'WEAKNESS' ? <BrainCircuit className="text-red-500" /> : <Heart className="text-pink-500" />} {viewMode === 'WEAKNESS' ? 'Fixing Weaknesses' : 'Scrapbook'}</h2>{viewMode === 'WEAKNESS' ? (<QuizCard data={mistakes[reviewIndex]} onNext={handleReviewAnswer} />) : (renderFavoriteItem(favorites[reviewIndex]))}<div className="flex items-center gap-6 mt-8"><button onClick={() => setReviewIndex(Math.max(0, reviewIndex - 1))} disabled={reviewIndex === 0} className="text-white/50 hover:text-white disabled:opacity-20">Previous</button><p className="text-white/30 font-mono">{reviewIndex + 1} / {viewMode === 'WEAKNESS' ? mistakes.length : favorites.length}</p><button onClick={() => setReviewIndex(Math.min((viewMode === 'WEAKNESS' ? mistakes.length : favorites.length) - 1, reviewIndex + 1))} disabled={reviewIndex === (viewMode === 'WEAKNESS' ? mistakes.length : favorites.length) - 1} className="text-white/50 hover:text-white disabled:opacity-20">Next</button></div>{viewMode === 'SCRAPBOOK' && (<button onClick={() => { toggleFavorite(favorites[reviewIndex]); if (favorites.length <= 1) setViewMode(null); else if (reviewIndex >= favorites.length - 1) setReviewIndex(prev => prev - 1); }} className="mt-6 text-red-400 text-sm hover:text-red-300 flex items-center gap-2"><Trash2 size={14} /> Remove Item</button>)}</div></div>)}
+      {viewMode && (<div className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-sm flex items-center justify-center p-4"><button onClick={() => setViewMode(null)} className="absolute top-4 right-4 text-white/50 hover:text-white p-2"><X size={28} /></button><div className="w-full max-w-lg flex flex-col items-center"><h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-2">{viewMode === 'WEAKNESS' ? <BrainCircuit className="text-red-500" /> : <Heart className="text-pink-500" />} {viewMode === 'WEAKNESS' ? 'Fixing Weaknesses' : 'Scrapbook'}</h2>{viewMode === 'WEAKNESS' ? (<QuizCard key={mistakes[reviewIndex]?.question} data={mistakes[reviewIndex]} onNext={handleReviewAnswer} />) : (renderFavoriteItem(favorites[reviewIndex]))}<div className="flex items-center gap-6 mt-8"><button onClick={() => setReviewIndex(Math.max(0, reviewIndex - 1))} disabled={reviewIndex === 0} className="text-white/50 hover:text-white disabled:opacity-20">Previous</button><p className="text-white/30 font-mono">{reviewIndex + 1} / {viewMode === 'WEAKNESS' ? mistakes.length : favorites.length}</p><button onClick={() => setReviewIndex(Math.min((viewMode === 'WEAKNESS' ? mistakes.length : favorites.length) - 1, reviewIndex + 1))} disabled={reviewIndex === (viewMode === 'WEAKNESS' ? mistakes.length : favorites.length) - 1} className="text-white/50 hover:text-white disabled:opacity-20">Next</button></div>{viewMode === 'SCRAPBOOK' && (<button onClick={() => { toggleFavorite(favorites[reviewIndex]); if (favorites.length <= 1) setViewMode(null); else if (reviewIndex >= favorites.length - 1) setReviewIndex(prev => prev - 1); }} className="mt-6 text-red-400 text-sm hover:text-red-300 flex items-center gap-2"><Trash2 size={14} /> Remove Item</button>)}</div></div>)}
     </div>
   );
 };

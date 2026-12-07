@@ -10,12 +10,33 @@ import ActivityOverlay from '../overlays/ActivityOverlay';
 import LoadingOverlay from '../overlays/LoadingOverlay';
 
 // AI Services
+import { saveActivities } from '../../services/saveActivities';
 import { generateActivities } from '../../services/aiFactory';
-import { generateImageBackground } from '../../services/imageGenService';
+
+// Theme configurations
+const themes = {
+    paper: { bg: '#FAFAF8', text: '#1A1A1A', accent: '#4F46E5' },
+    sepia: { bg: '#F4ECD8', text: '#3D3222', accent: '#92400E' },
+    dark: { bg: '#1C1C1E', text: '#E5E5E5', accent: '#818CF8' },
+    night: { bg: '#1A1612', text: '#D4C4A8', accent: '#F59E0B' }
+};
+const applyTheme = (rendition, themeName, fontSize) => {
+    const theme = themes[themeName] || themes.paper;
+    rendition.themes.register('custom', {
+        body: {
+            background: theme.bg,
+            color: theme.text,
+            'font-size': `${fontSize}px !important`,
+            'line-height': '1.8 !important',
+            'padding': '20px !important'
+        }
+    });
+    rendition.themes.select('custom');
+};
 
 const EpubViewer = () => {
     const { activeBook, setScreen, toggleBookmark, bookmarks, updateBookProgress, toggleActivity, isActivityOpen } = useAppStore();
-    const { readerTheme, setReaderTheme, fontSize, setFontSize, enablePeriodicCheckpoints, checkpointIntervalPercent } = useSettingsStore();
+    const { readerTheme, setReaderTheme, fontSize, setFontSize, enablePeriodicCheckpoints } = useSettingsStore();
 
     const containerRef = useRef(null);
     const bookRef = useRef(null);
@@ -40,26 +61,37 @@ const EpubViewer = () => {
     const [showGoToPage, setShowGoToPage] = useState(false);
     const [goToPageInput, setGoToPageInput] = useState('');
     const [sliderValue, setSliderValue] = useState(null);
-    const [isAnimating, setIsAnimating] = useState(false);
+
 
     // Checkpoint State
     const [showCheckpoint, setShowCheckpoint] = useState(false);
+    const generation = useRef(null);
+    const [generationError, setGenerationError] = useState(null);
+    useEffect(() => () => { generation.current = null; }, [activeBook?.id]);
     const [isGenerating, setIsGenerating] = useState(false);
     const [generationMode, setGenerationMode] = useState(null);
     const [activityData, setActivityData] = useState(null);
     const [isPromptDismissed, setIsPromptDismissed] = useState(false);
 
-    // Theme configurations
-    const themes = {
-        paper: { bg: '#FAFAF8', text: '#1A1A1A', accent: '#4F46E5' },
-        sepia: { bg: '#F4ECD8', text: '#3D3222', accent: '#92400E' },
-        dark: { bg: '#1C1C1E', text: '#E5E5E5', accent: '#818CF8' },
-        night: { bg: '#1A1612', text: '#D4C4A8', accent: '#F59E0B' }
-    };
     const currentTheme = themes[readerTheme] || themes.paper;
+
+    const bookId = activeBook?.id;
+    const bookFile = activeBook?.fileData;
+    const navigating = useRef(false);
+    const turnPage = React.useCallback(async direction => {
+        if (!renditionRef.current || navigating.current) return;
+        navigating.current = true;
+        try { await renditionRef.current[direction](); }
+        catch { setError('Could not navigate to this page. Reopen the book and try again.'); }
+        finally { navigating.current = false; }
+    }, []);
+    const goNext = React.useCallback(() => turnPage('next'), [turnPage]);
+    const goPrev = React.useCallback(() => turnPage('prev'), [turnPage]);
 
     // Initialize EPUB
     useEffect(() => {
+        const activeBook = useAppStore.getState().activeBook;
+        const container = containerRef.current;
         if (!activeBook) {
             setScreen('DASHBOARD');
             return;
@@ -69,7 +101,7 @@ const EpubViewer = () => {
             return;
         }
 
-        if (!containerRef.current) {
+        if (!container) {
             return;
         }
 
@@ -79,23 +111,26 @@ const EpubViewer = () => {
 
         isInitializedRef.current = true;
 
+        let cancelled = false;
         const initBook = async () => {
             try {
                 const viewerDiv = document.createElement('div');
                 viewerDiv.id = 'epub-viewer';
                 viewerDiv.style.cssText = 'width: 100%; height: 100%;';
-                containerRef.current.appendChild(viewerDiv);
+                container.appendChild(viewerDiv);
 
                 const book = ePub();
                 bookRef.current = book;
 
                 const arrayBuffer = await activeBook.fileData.arrayBuffer();
+                if (cancelled) return;
                 await book.open(arrayBuffer);
 
                 const navigation = await book.loaded.navigation;
                 setToc(navigation.toc || []);
 
                 await book.locations.generate(1600);
+                if (cancelled) return;
                 setTotalPages(book.locations.length());
 
                 const rendition = book.renderTo(viewerDiv, {
@@ -106,8 +141,10 @@ const EpubViewer = () => {
                 });
                 renditionRef.current = rendition;
 
-                applyTheme(rendition, readerTheme);
+                const settings = useSettingsStore.getState();
+                applyTheme(rendition, settings.readerTheme, settings.fontSize);
 
+                let firstLocation = true;
                 rendition.on('relocated', async ({ start }) => {
                     const cfi = start.cfi;
                     setCurrentCfi(cfi);
@@ -118,8 +155,10 @@ const EpubViewer = () => {
                         setCurrentPage(Math.ceil(pct * book.locations.length()) || 1);
 
                         // Check for checkpoint trigger
-                        checkForCheckpoint(newProgress);
+                        if (firstLocation) lastCheckpointRef.current = newProgress;
+                        else checkForCheckpoint(newProgress);
                     }
+                    firstLocation = false;
                     updateBookProgress(null, null, cfi);
 
                     // Extract current visible text for AI context
@@ -154,6 +193,7 @@ const EpubViewer = () => {
                 setIsLoading(false);
 
             } catch (err) {
+                if (cancelled) return;
                 console.error('Failed to initialize book:', err);
                 setError('Failed to load EPUB: ' + err.message);
                 setIsLoading(false);
@@ -163,23 +203,24 @@ const EpubViewer = () => {
         initBook();
 
         return () => {
+            cancelled = true;
             if (renditionRef.current) {
-                try { renditionRef.current.destroy(); } catch (e) { }
+                try { renditionRef.current.destroy(); } catch { /* Already detached. */ }
                 renditionRef.current = null;
             }
             if (bookRef.current) {
-                try { bookRef.current.destroy(); } catch (e) { }
+                try { bookRef.current.destroy(); } catch { /* Already detached. */ }
                 bookRef.current = null;
             }
-            if (containerRef.current) {
-                const viewerDiv = containerRef.current.querySelector('#epub-viewer');
+            if (container) {
+                const viewerDiv = container.querySelector('#epub-viewer');
                 if (viewerDiv) {
-                    try { containerRef.current.removeChild(viewerDiv); } catch (e) { }
+                    try { container.removeChild(viewerDiv); } catch { /* Already detached. */ }
                 }
             }
             isInitializedRef.current = false;
         };
-    }, [activeBook?.id, activeBook?.fileData]);
+    }, [bookId, bookFile, setScreen, updateBookProgress, goNext, goPrev]);
 
     // Extract visible text from current view
     const extractVisibleText = async (rendition) => {
@@ -200,6 +241,7 @@ const EpubViewer = () => {
 
     // Checkpoint trigger logic
     const checkForCheckpoint = (newProgress) => {
+        const { enablePeriodicCheckpoints, checkpointIntervalPercent } = useSettingsStore.getState();
         if (!enablePeriodicCheckpoints) return;
 
         const interval = checkpointIntervalPercent || 10;
@@ -216,7 +258,12 @@ const EpubViewer = () => {
 
     // AI Activity Generation
     const handleStartActivity = async (triggerType = 'MICRO', background = false) => {
-        setGenerationMode(background ? 'BACKGROUND' : 'FOREGROUND');
+        if (generation.current) return;
+        const request = { triggerType, background };
+        generation.current = request;
+        setGenerationError(null);
+        setActivityData(null);
+            setGenerationMode(background ? 'BACKGROUND' : 'FOREGROUND');
 
         if (background) {
             toggleActivity(false);
@@ -225,11 +272,11 @@ const EpubViewer = () => {
         }
 
         setIsGenerating(true);
-        setShowCheckpoint(false);
+        setShowCheckpoint(background);
 
         try {
             // Use extracted chapter text for AI
-            if (!currentChapterText || currentChapterText.length < 100) {
+            if (!currentChapterText || !currentChapterText.trim()) {
                 throw new Error("Not enough text content on this page for AI analysis.");
             }
 
@@ -244,97 +291,30 @@ const EpubViewer = () => {
             // Generate activities
             const aiData = await generateActivities(parsedInput, triggerType);
 
-            if (aiData) {
-                setActivityData(aiData);
-
-                // Auto-save to notebook
-                const bookId = activeBook.id.toString();
-                const itemsToSave = [];
-
-                if (aiData.quiz && Array.isArray(aiData.quiz)) {
-                    aiData.quiz.forEach(q => itemsToSave.push({ ...q, bookId }));
-                }
-                if (aiData.concept_map) {
-                    itemsToSave.push({ ...aiData.concept_map, bookId });
-                }
-                if (itemsToSave.length > 0) {
-                    useAppStore.getState().addMultipleFavorites(itemsToSave);
-                }
-
-                // Background image generation
-                const visualTask = aiData.quiz?.find(q => q.type === 'visual');
-                const settings = useSettingsStore.getState();
-
-                if (visualTask && visualTask.image_prompt && settings.imageGenProvider !== 'NONE') {
-                    const prompt = visualTask.image_prompt;
-                    const imageId = Date.now().toString();
-
-                    useAppStore.getState().addToGallery({
-                        id: imageId, bookId: activeBook.id, timestamp: Date.now(), prompt, url: null, status: 'pending'
-                    });
-
-                    generateImageBackground(prompt)
-                        .then((url) => {
-                            useAppStore.getState().updateGalleryImage(imageId, url, 'success');
-                        })
-                        .catch((err) => {
-                            useAppStore.getState().updateGalleryImage(imageId, null, 'error');
-                        });
-                }
-            } else {
-                toggleActivity(false);
-                alert("AI failed to analyze this section. Please try again.");
-            }
-
+            if (generation.current !== request) return;
+            saveActivities(aiData, activeBook.id);
+            setActivityData(aiData);
         } catch (error) {
-            console.error('AI Generation Error:', error);
-            setIsGenerating(false);
-            toggleActivity(false);
-            alert(error.message || "Failed to generate activities.");
-        } finally {
-            setIsGenerating(false);
-        }
-    };
-
-    // Apply theme to rendition
-    const applyTheme = (rendition, themeName) => {
-        const theme = themes[themeName] || themes.paper;
-        rendition.themes.register('custom', {
-            body: {
-                background: theme.bg,
-                color: theme.text,
-                'font-size': `${fontSize}px !important`,
-                'line-height': '1.8 !important',
-                'padding': '20px !important'
+            if (generation.current === request) {
+                toggleActivity(false);
+                setGenerationError({ ...request, message: error.message || 'Activity generation failed.' });
             }
-        });
-        rendition.themes.select('custom');
+        } finally {
+            if (generation.current === request) {
+                generation.current = null;
+                setIsGenerating(false);
+            }
+        }
     };
 
     useEffect(() => {
         if (renditionRef.current) {
-            applyTheme(renditionRef.current, readerTheme);
+            applyTheme(renditionRef.current, readerTheme, fontSize);
             renditionRef.current.themes.fontSize(`${fontSize}px`);
         }
     }, [readerTheme, fontSize]);
 
     // Navigation
-    const goNext = () => {
-        if (renditionRef.current && !isAnimating) {
-            setIsAnimating(true);
-            renditionRef.current.next();
-            setTimeout(() => setIsAnimating(false), 300);
-        }
-    };
-
-    const goPrev = () => {
-        if (renditionRef.current && !isAnimating) {
-            setIsAnimating(true);
-            renditionRef.current.prev();
-            setTimeout(() => setIsAnimating(false), 300);
-        }
-    };
-
     const goToChapter = (href) => {
         if (renditionRef.current) {
             renditionRef.current.display(href);
@@ -364,16 +344,28 @@ const EpubViewer = () => {
 
     useEffect(() => {
         const handleKeyDown = (e) => {
-            if (showGoToPage) return;
+            if (showGoToPage || isActivityOpen || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
             if (e.key === 'ArrowRight') goNext();
             if (e.key === 'ArrowLeft') goPrev();
             if (e.key === 'Escape') setShowControls(prev => !prev);
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [showGoToPage, goNext, goPrev]);
+    }, [showGoToPage, isActivityOpen, goNext, goPrev]);
 
     const isBookmarked = bookmarks.some(b => b.bookId === activeBook?.id && b.epubLocation === currentCfi);
+
+    if (activeBook?.isMissingFile) {
+        return <main className="p-6 max-w-md mx-auto space-y-4">
+            <h1 className="text-xl font-bold">Reconnect your EPUB</h1>
+            <p>Select the original copy of {activeBook.title} to resume at your saved position.</p>
+            <label className="block">EPUB file <input type="file" accept=".epub" onChange={event => {
+                const file = event.target.files?.[0];
+                if (file) useAppStore.getState().recoverLocalBook(file);
+            }} /></label>
+            <button onClick={() => setScreen('DASHBOARD')}>Back to library</button>
+        </main>;
+    }
 
     // Error state
     if (error) {
@@ -511,7 +503,7 @@ const EpubViewer = () => {
                                     style={{
                                         background: t.bg,
                                         borderColor: readerTheme === name ? t.accent : 'transparent',
-                                        ringColor: t.accent
+                                        outlineColor: t.accent
                                     }}
                                 >
                                     {name === 'dark' || name === 'night' ? <Moon size={16} style={{ color: t.text }} /> : <Sun size={16} style={{ color: t.text }} />}
@@ -525,7 +517,7 @@ const EpubViewer = () => {
             {/* EPUB Container */}
             <div
                 ref={containerRef}
-                className={`flex-1 overflow-hidden relative mx-auto transition-all duration-300 ${isAnimating ? 'epub-page-flip' : ''}`}
+                className={`flex-1 overflow-hidden relative mx-auto `}
                 style={{
                     maxWidth: '800px',
                     width: '100%',
@@ -690,7 +682,12 @@ const EpubViewer = () => {
             )}
 
             {/* Loading Overlay for foreground generation */}
-            {isGenerating && generationMode === 'FOREGROUND' && <LoadingOverlay />}
+            {generationError && <div role="alert" className="fixed bottom-4 inset-x-3 mx-auto max-w-lg z-[120] rounded-xl bg-white text-gray-900 shadow-lg border p-4">
+        <p>{generationError.message}</p>
+        <button className="p-3 font-bold" onClick={() => handleStartActivity(generationError.triggerType, generationError.background)}>Retry generation</button>
+        <button className="p-3" onClick={() => setGenerationError(null)}>Dismiss</button>
+      </div>}
+      {isGenerating && generationMode === 'FOREGROUND' && <LoadingOverlay />}
         </div>
     );
 };

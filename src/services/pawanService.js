@@ -71,143 +71,41 @@ export const generateWithPawan = async (
 
     const endpoint = `${baseUrl}/chat/completions`;
 
-    // Build messages array
-    const messages = [];
+    // Cosmos vision endpoints accept at most two images.
+    const selected = images?.slice(-2) || [];
+    const content = selected.length ? [
+        { type: 'text', text: textPrompt },
+        ...selected.map(image => ({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + image } }))
+    ] : textPrompt;
 
-    if (images && model.vision) {
-        // Vision mode - create content with images
-        const content = [
-            { type: 'text', text: textPrompt }
-        ];
-
-        // Add images
-        images.forEach(img => {
-            content.push({
-                type: 'image_url',
-                image_url: {
-                    url: `data:image/jpeg;base64,${img}`
-                }
-            });
-        });
-
-        messages.push({
-            role: 'user',
-            content: content
-        });
-    } else {
-        // Text-only mode
-        messages.push({
-            role: 'user',
-            content: textPrompt
-        });
-    }
-
-    // Build request body
-    const requestBody = {
-        model: model.name,
-        messages: messages,
-        temperature: model.temperature.recommended,
-        max_tokens: 4000
-    };
-
-    // Special handling for Pawan vision models - they have strict payload limits
-    if (images && images.length > 2 && (modelKey === 'COSMOSRP_2_5' || modelKey === 'COSMOSRP_2_1')) {
-        console.warn(`Pawan vision models limited to 2 images max. Reducing from ${images.length} to 2.`);
-
-        // Rebuild messages with only last 2 images
-        const reducedImages = images.slice(-2);
-        const content = [
-            { type: 'text', text: textPrompt }
-        ];
-
-        reducedImages.forEach(img => {
-            content.push({
-                type: 'image_url',
-                image_url: {
-                    url: `data:image/jpeg;base64,${img}`
-                }
-            });
-        });
-
-        requestBody.messages = [{
-            role: 'user',
-            content: content
-        }];
-    }
-
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
     try {
-        console.log(`Calling Pawan API: ${model.name} (${useInstructed ? 'instructed' : 'standard'})`);
-
-        if (images && images.length > 0) {
-          const estimatedSize = images.reduce((sum, img) => sum + img.length, 0) / 1024;
-          console.log(`Vision request with ${images.length} images, ~${estimatedSize.toFixed(0)}KB base64 data`);
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                model: model.name,
+                messages: [{ role: 'user', content }],
+                temperature: model.temperature.recommended,
+                max_tokens: 4000
+            }),
+            signal: controller.signal
+        });
+        if (!response.ok) throw Object.assign(new Error('Provider request failed'), { status: response.status });
+        const data = await response.json();
+        const text = data.choices?.[0]?.message?.content;
+        if (typeof text !== 'string' || !text.trim()) {
+            throw new Error('The provider returned an empty response. Try a shorter passage.');
         }
-
-        const headers = {
-            'Content-Type': 'application/json'
-        };
-
-        // Add API key if available
-        if (apiKey) {
-            headers['Authorization'] = `Bearer ${apiKey}`;
+        if (text.includes('Discord Keys Discontinued')) {
+            throw Object.assign(new Error('Provider key rejected'), { status: 401 });
         }
-
-        // Create abort controller for timeout
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 120000); // 120 second timeout
-
-        try {
-            const response = await fetch(endpoint, {
-                method: 'POST',
-                headers: headers,
-                body: JSON.stringify(requestBody),
-                signal: controller.signal
-            });
-
-            clearTimeout(timeoutId);
-
-            if (!response.ok) {
-                const errorText = await response.text();
-                console.error(`Pawan API Error (${response.status}):`, errorText);
-                throw new Error(`Pawan API request failed: ${response.status} ${errorText}`);
-            }
-
-            const data = await response.json();
-
-            // Extract response text
-            const responseText = data.choices?.[0]?.message?.content;
-
-            if (!responseText) {
-                console.error('Empty response from Pawan API:', data);
-
-                // Check for specific Pawan API errors
-                if (data.error?.code === 'server_error' && data.error?.message?.includes('large character/persona')) {
-                    throw new Error('Image payload too large for Pawan API. Reduce scanned pages to 1 or 2 in settings.');
-                }
-
-                throw new Error('No content in Pawan API response');
-            }
-
-            if (responseText.includes('Discord Keys Discontinued') || responseText.includes('API Error:')) {
-                throw new Error('Pawan API Error: Discord keys are discontinued. Please sign up at https://pawan.krd to generate a new free API key.');
-            }
-
-            console.log(`Pawan API response received (${model.name})`);
-            return responseText;
-
-        } catch (fetchError) {
-            clearTimeout(timeoutId);
-
-            if (fetchError.name === 'AbortError') {
-                console.error(`Pawan API timeout (120s) for ${model.name}`);
-                throw new Error(`API request timed out after 120 seconds. Try reducing the number of pages in settings.`);
-            }
-            throw fetchError;
-        }
-
-    } catch (error) {
-        console.error(`Pawan API Error (${model.name}):`, error);
-        throw error;
+        return text;
+    } finally {
+        clearTimeout(timer);
     }
 };
 
@@ -233,7 +131,6 @@ export const getAllModels = () => {
  * @returns {boolean}
  */
 export const isPawanAvailable = () => {
-    const { pawanApiKey } = useSettingsStore.getState();
     // Pawan API can work without a key (limited to 8k context)
     return true;
 };

@@ -8,7 +8,7 @@ import useSettingsStore from '../store/useSettingsStore';
  * @param {Blob} fileBlob - The PDF file blob.
  * @param {number} startPage - Start page (1-indexed).
  * @param {number} endPage - End page.
- * @returns {Promise<string>} - The extracted text.
+ * @returns {Promise<{ mode: string, data: string | string[] | null }>} Parsed input for activity generation.
  */
 export const parsePdf = async (fileBlob, startPage, endPage) => {
     try {
