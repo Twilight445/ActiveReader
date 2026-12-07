@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { X, Save, Key, Image as ImageIcon, Settings as SettingsIcon, ShieldCheck, Cloud, Zap } from 'lucide-react';
 import useSettingsStore from '../../store/useSettingsStore';
+import useCloudSyncStore from '../../store/useCloudSyncStore';
 
 const SettingsOverlay = ({ onClose }) => {
     const settings = useSettingsStore();
+    const { user, authReady, authPending, status, error, signIn, signOut, retry } = useCloudSyncStore();
 
     const [form, setForm] = useState({
-        syncId: settings.syncId,
         geminiApiKey: settings.geminiApiKey,
         pawanApiKey: settings.pawanApiKey,
         ocrSpaceApiKey: settings.ocrSpaceApiKey,
@@ -24,11 +25,6 @@ const SettingsOverlay = ({ onClose }) => {
     });
 
     const handleSave = () => {
-        if (form.syncId.includes('/')) {
-            alert('Use a sync key without slashes.');
-            return;
-        }
-        settings.setSyncId(form.syncId.trim());
         settings.setGeminiApiKey(form.geminiApiKey.trim());
         settings.setPawanApiKey(form.pawanApiKey.trim());
         settings.setOcrSpaceApiKey(form.ocrSpaceApiKey.trim());
@@ -63,26 +59,24 @@ const SettingsOverlay = ({ onClose }) => {
                 {/* Scrollable Content */}
                 <div className="p-6 overflow-y-auto space-y-6">
 
-                    {/* Cloud Sync (No Login) */}
+                    {/* Authenticated cloud sync; the library remains on the device. */}
                     <div className="bg-gradient-to-br from-indigo-50 to-blue-50 p-4 rounded-xl space-y-3 border border-indigo-100 shadow-sm">
                         <div className="flex items-center gap-2 text-indigo-700 font-bold uppercase tracking-wide text-xs">
-                            <span className="bg-indigo-600 text-white p-1 rounded-md shadow-sm"><Cloud size={14} /></span> Cloud Sync (No Login)
+                            <span className="bg-indigo-600 text-white p-1 rounded-md shadow-sm"><Cloud size={14} /></span> Private Cloud Sync
                         </div>
                         <p className="text-xs text-indigo-700/80 leading-relaxed">
-                            Enter a unique <b>Sync Key</b> (e.g., your name + project) to sync data across devices without an account.
-                            <span className="block mt-1 text-indigo-500 font-semibold opacity-75">Warning: Anyone with this key can view your data.</span>
+                            Sign in with the same Google account on your devices to sync reading progress, book metadata, highlights and activities. PDF and EPUB files remain local. Use the sync button on the library screen to upload your existing local library.
                         </p>
-                        <div className="flex gap-2">
-                            <div className="relative flex-1">
-                                <Key className="absolute left-3 top-2.5 text-indigo-400" size={16} />
-                                <input
-                                    type="text"
-                                    value={form.syncId || ''}
-                                    onChange={e => setForm({ ...form, syncId: e.target.value })}
-                                    placeholder="Create a Sync Key..."
-                                    className="w-full pl-10 pr-3 py-2 rounded-lg border-2 border-indigo-100 focus:border-indigo-500 focus:ring-0 outline-none text-indigo-900 font-mono font-bold text-sm bg-white shadow-inner transition"
-                                />
-                            </div>
+                        <p role="status" className="text-sm font-semibold text-indigo-900 break-words">
+                            {!authReady ? 'Checking sign-in…' : status === 'ready' ? 'Connected · ' + (user?.email || 'Google account') : status === 'connecting' ? 'Checking database access…' : user ? 'Cloud sync paused' : 'Local reading · Not signed in'}
+                        </p>
+                        {error && <p role="alert" className="text-xs text-red-700 bg-red-50 p-2 rounded-lg">{error}</p>}
+                        {settings.syncId && <p className="text-xs text-indigo-700/80">Your old sync key is no longer used for automatic access. Books already on this device are preserved; ask the database administrator to migrate any cloud-only data.</p>}
+                        <div className="flex flex-wrap gap-2">
+                            {!user ? <button type="button" disabled={!authReady || authPending} onClick={signIn} className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold text-sm disabled:opacity-50">{authPending ? 'Signing in…' : 'Sign in with Google'}</button> : <>
+                                {status === 'error' && <button type="button" onClick={retry} className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold text-sm">Retry connection</button>}
+                                <button type="button" disabled={authPending} onClick={signOut} className="px-4 py-2 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-semibold text-sm disabled:opacity-50">Sign out</button>
+                            </>}
                         </div>
                     </div>
 

@@ -30,6 +30,13 @@ export const localDb = {
    */
   deleteBookFile: async (prefix, id) => {
     const key = `${prefix.toLowerCase()}_${id}`;
-    return await del(key);
-  }
+    await del(key);
+    if (prefix.toLowerCase() === 'epub') await del(`epub_locations_v1_${id}`);
+  },
+  getEpubLocations: async (id, file) => {
+    const cached = await get(`epub_locations_v1_${id}`);
+    if (cached?.size === file.size && cached?.lastModified === (file.lastModified || 0)) return cached.locations;
+    return null;
+  },
+  saveEpubLocations: async (id, file, locations) => set(`epub_locations_v1_${id}`, { size: file.size, lastModified: file.lastModified || 0, locations }),
 };

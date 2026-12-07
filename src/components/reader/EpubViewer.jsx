@@ -3,6 +3,9 @@ import ePub from 'epubjs';
 import { ArrowLeft, ChevronLeft, ChevronRight, Loader2, X, List, Bookmark, Settings, Sun, Moon, Brain, Sparkles } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
 import useSettingsStore from '../../store/useSettingsStore';
+import ReaderSlider from './ReaderSlider';
+import { localDb } from '../../services/db';
+import EpubPageManager from '../../services/EpubPageManager';
 
 // Checkpoint Components
 import CheckpointPrompt from '../overlays/CheckpointPrompt';
@@ -35,8 +38,18 @@ const applyTheme = (rendition, themeName, fontSize) => {
 };
 
 const EpubViewer = () => {
-    const { activeBook, setScreen, toggleBookmark, bookmarks, updateBookProgress, toggleActivity, isActivityOpen } = useAppStore();
-    const { readerTheme, setReaderTheme, fontSize, setFontSize, enablePeriodicCheckpoints } = useSettingsStore();
+    const activeBook = useAppStore(s => s.activeBook);
+    const setScreen = useAppStore(s => s.setScreen);
+    const toggleBookmark = useAppStore(s => s.toggleBookmark);
+    const bookmarks = useAppStore(s => s.bookmarks);
+    const updateBookProgress = useAppStore(s => s.updateBookProgress);
+    const toggleActivity = useAppStore(s => s.toggleActivity);
+    const isActivityOpen = useAppStore(s => s.isActivityOpen);
+    const readerTheme = useSettingsStore(s => s.readerTheme);
+    const setReaderTheme = useSettingsStore(s => s.setReaderTheme);
+    const fontSize = useSettingsStore(s => s.fontSize);
+    const setFontSize = useSettingsStore(s => s.setFontSize);
+    const enablePeriodicCheckpoints = useSettingsStore(s => s.enablePeriodicCheckpoints);
 
     const containerRef = useRef(null);
     const bookRef = useRef(null);
@@ -50,9 +63,11 @@ const EpubViewer = () => {
     const [toc, setToc] = useState([]);
     const [progress, setProgress] = useState(0);
     const [currentCfi, setCurrentCfi] = useState(null);
-    const [totalPages, setTotalPages] = useState(100);
+    const [totalPages, setTotalPages] = useState(0);
     const [currentPage, setCurrentPage] = useState(1);
-    const [currentChapterText, setCurrentChapterText] = useState('');
+    const [locationsReady, setLocationsReady] = useState(false);
+    const [locationError, setLocationError] = useState('');
+    const [navigationError, setNavigationError] = useState('');
 
     // UI State
     const [showControls, setShowControls] = useState(true);
@@ -60,7 +75,6 @@ const EpubViewer = () => {
     const [showSettings, setShowSettings] = useState(false);
     const [showGoToPage, setShowGoToPage] = useState(false);
     const [goToPageInput, setGoToPageInput] = useState('');
-    const [sliderValue, setSliderValue] = useState(null);
 
 
     // Checkpoint State
@@ -78,15 +92,31 @@ const EpubViewer = () => {
     const bookId = activeBook?.id;
     const bookFile = activeBook?.fileData;
     const navigating = useRef(false);
-    const turnPage = React.useCallback(async direction => {
-        if (!renditionRef.current || navigating.current) return;
+    const pendingNavigation = useRef(null);
+    const navigate = React.useCallback(async (action, target = undefined) => {
+        const rendition = renditionRef.current;
+        if (!rendition) return;
+        if (navigating.current) {
+            // Keep at most the last requested action while a page is turning.
+            pendingNavigation.current = { action, target };
+            return;
+        }
         navigating.current = true;
-        try { await renditionRef.current[direction](); }
-        catch { setError('Could not navigate to this page. Reopen the book and try again.'); }
-        finally { navigating.current = false; }
+        setNavigationError('');
+        try {
+            let next = { action, target };
+            while (next && renditionRef.current === rendition) {
+                pendingNavigation.current = null;
+                if (next.action === 'display') await rendition.display(next.target);
+                else if (next.action === 'next') await rendition.next();
+                else await rendition.prev();
+                next = pendingNavigation.current;
+            }
+        } catch { if (renditionRef.current === rendition) setNavigationError('Could not turn to that page. Please try again.'); }
+        finally { navigating.current = false; pendingNavigation.current = null; }
     }, []);
-    const goNext = React.useCallback(() => turnPage('next'), [turnPage]);
-    const goPrev = React.useCallback(() => turnPage('prev'), [turnPage]);
+    const goNext = React.useCallback(() => navigate('next'), [navigate]);
+    const goPrev = React.useCallback(() => navigate('prev'), [navigate]);
 
     // Initialize EPUB
     useEffect(() => {
@@ -125,19 +155,17 @@ const EpubViewer = () => {
                 const arrayBuffer = await activeBook.fileData.arrayBuffer();
                 if (cancelled) return;
                 await book.open(arrayBuffer);
+                if (cancelled) return;
 
                 const navigation = await book.loaded.navigation;
                 setToc(navigation.toc || []);
-
-                await book.locations.generate(1600);
-                if (cancelled) return;
-                setTotalPages(book.locations.length());
 
                 const rendition = book.renderTo(viewerDiv, {
                     width: '100%',
                     height: '100%',
                     spread: 'none',
-                    flow: 'paginated'
+                    flow: 'paginated',
+                    manager: EpubPageManager
                 });
                 renditionRef.current = rendition;
 
@@ -145,29 +173,31 @@ const EpubViewer = () => {
                 applyTheme(rendition, settings.readerTheme, settings.fontSize);
 
                 let firstLocation = true;
-                rendition.on('relocated', async ({ start }) => {
-                    const cfi = start.cfi;
-                    setCurrentCfi(cfi);
-                    if (book.locations.length()) {
+                let indexed = false;
+                let latestCfi = null;
+                const updateLocation = cfi => {
+                    if (cancelled || !cfi) return;
+                    if (indexed) {
                         const pct = book.locations.percentageFromCfi(cfi);
                         const newProgress = Math.round(pct * 100);
+                        const location = Math.max(1, Number(book.locations.locationFromCfi(cfi)) + 1);
                         setProgress(newProgress);
-                        setCurrentPage(Math.ceil(pct * book.locations.length()) || 1);
+                        setCurrentPage(location);
 
                         // Check for checkpoint trigger
                         if (firstLocation) lastCheckpointRef.current = newProgress;
                         else checkForCheckpoint(newProgress);
+                        firstLocation = false;
+                        updateBookProgress(location, book.locations.length(), cfi);
+                    } else {
+                        updateBookProgress(null, null, cfi);
                     }
-                    firstLocation = false;
-                    updateBookProgress(null, null, cfi);
-
-                    // Extract current visible text for AI context
-                    try {
-                        const text = await extractVisibleText(rendition);
-                        setCurrentChapterText(text);
-                    } catch (e) {
-                        console.warn('Could not extract text:', e);
-                    }
+                };
+                rendition.on('relocated', ({ start }) => {
+                    if (cancelled || !start?.cfi) return;
+                    latestCfi = start.cfi;
+                    setCurrentCfi(latestCfi);
+                    updateLocation(latestCfi);
                 });
 
                 if (activeBook.epubLocation) {
@@ -175,11 +205,13 @@ const EpubViewer = () => {
                 } else {
                     await rendition.display();
                 }
+                if (cancelled) return;
 
                 // Tap zones
                 rendition.on('click', (e) => {
-                    const width = window.innerWidth;
-                    const x = e.clientX || e.touches?.[0]?.clientX;
+                    if (e.target?.closest?.('a, button, input') || e.target?.ownerDocument?.getSelection()?.toString().trim()) return;
+                    const width = e.target?.ownerDocument?.defaultView?.innerWidth || window.innerWidth;
+                    const x = e.clientX ?? e.touches?.[0]?.clientX;
 
                     if (x < width * 0.25) {
                         goPrev();
@@ -191,6 +223,27 @@ const EpubViewer = () => {
                 });
 
                 setIsLoading(false);
+
+                // Display first, then prepare scrubbing. Persist the index so
+                // subsequent opens don't scan every chapter again.
+                try {
+                    const cached = await localDb.getEpubLocations(activeBook.id, activeBook.fileData).catch(() => null);
+                    if (cancelled) return;
+                    if (cached) book.locations.load(cached);
+                    else {
+                        await book.locations.generate(1600);
+                        if (cancelled) return;
+                        void localDb.saveEpubLocations(activeBook.id, activeBook.fileData, book.locations.save()).catch(() => {});
+                    }
+                    if (cancelled) return;
+                    indexed = book.locations.length() > 0;
+                    setLocationsReady(indexed);
+                    setTotalPages(book.locations.length());
+                    updateLocation(latestCfi);
+                    if (!indexed) setLocationError('This EPUB has no indexed text locations. Use previous/next or its chapters.');
+                } catch {
+                    if (!cancelled) setLocationError('Could not prepare the page slider. Previous/next and chapters still work.');
+                }
 
             } catch (err) {
                 if (cancelled) return;
@@ -204,10 +257,7 @@ const EpubViewer = () => {
 
         return () => {
             cancelled = true;
-            if (renditionRef.current) {
-                try { renditionRef.current.destroy(); } catch { /* Already detached. */ }
-                renditionRef.current = null;
-            }
+            renditionRef.current = null;
             if (bookRef.current) {
                 try { bookRef.current.destroy(); } catch { /* Already detached. */ }
                 bookRef.current = null;
@@ -232,7 +282,7 @@ const EpubViewer = () => {
         contents.forEach(content => {
             const doc = content.document;
             if (doc && doc.body) {
-                text += doc.body.innerText || doc.body.textContent || '';
+                text += doc.body.textContent || '';
             }
         });
 
@@ -275,7 +325,8 @@ const EpubViewer = () => {
         setShowCheckpoint(background);
 
         try {
-            // Use extracted chapter text for AI
+            // Extract only when needed; never force layout on every page turn.
+            const currentChapterText = await extractVisibleText(renditionRef.current);
             if (!currentChapterText || !currentChapterText.trim()) {
                 throw new Error("Not enough text content on this page for AI analysis.");
             }
@@ -317,36 +368,25 @@ const EpubViewer = () => {
     // Navigation
     const goToChapter = (href) => {
         if (renditionRef.current) {
-            renditionRef.current.display(href);
+            void navigate('display', href);
             setShowToc(false);
         }
     };
 
-    const goToPercentage = (pct) => {
-        if (renditionRef.current && bookRef.current) {
-            const cfi = bookRef.current.locations.cfiFromPercentage(pct / 100);
-            if (cfi) {
-                renditionRef.current.display(cfi);
-            }
-        }
-    };
-
-    const handleSliderChange = (e) => {
-        setSliderValue(parseInt(e.target.value));
-    };
-
-    const handleSliderCommit = () => {
-        if (sliderValue !== null) {
-            goToPercentage(sliderValue);
-            setTimeout(() => setSliderValue(null), 100);
-        }
+    const goToPercentage = async (pct) => {
+        if (!locationsReady || !bookRef.current || !Number.isFinite(pct)) return;
+        try {
+            const cfi = bookRef.current.locations.cfiFromPercentage(Math.max(0, Math.min(100, pct)) / 100);
+            if (typeof cfi === 'string') await navigate('display', cfi);
+            else setNavigationError('Could not find that position. Try another percentage.');
+        } catch { setNavigationError('Could not find that position. Try another percentage.'); }
     };
 
     useEffect(() => {
         const handleKeyDown = (e) => {
             if (showGoToPage || isActivityOpen || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-            if (e.key === 'ArrowRight') goNext();
-            if (e.key === 'ArrowLeft') goPrev();
+            if (e.key === 'ArrowRight') { e.preventDefault(); goNext(); }
+            if (e.key === 'ArrowLeft') { e.preventDefault(); goPrev(); }
             if (e.key === 'Escape') setShowControls(prev => !prev);
         };
         window.addEventListener('keydown', handleKeyDown);
@@ -385,11 +425,11 @@ const EpubViewer = () => {
     }
 
     return (
-        <div className="h-screen w-screen flex flex-col relative overflow-hidden" style={{ background: currentTheme.bg }}>
+        <div className="h-dvh w-screen flex flex-col relative overflow-hidden" style={{ background: currentTheme.bg }}>
 
             {/* Header */}
             <div
-                className={`absolute top-0 left-0 right-0 z-50 transition-all duration-300 ${showControls ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0'
+                className={`absolute top-0 left-0 right-0 z-50 transition-all duration-200 ${showControls ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
                     }`}
                 style={{ background: `linear-gradient(to bottom, ${currentTheme.bg}, transparent)` }}
             >
@@ -410,7 +450,7 @@ const EpubViewer = () => {
                         {/* Quick AI Button */}
                         <button
                             onClick={() => handleStartActivity('MICRO', false)}
-                            disabled={isGenerating}
+                            disabled={isGenerating || isLoading}
                             className="p-2.5 rounded-full backdrop-blur-sm"
                             style={{ background: `${currentTheme.accent}30`, color: currentTheme.accent }}
                             title="Generate AI Activities"
@@ -517,11 +557,11 @@ const EpubViewer = () => {
             {/* EPUB Container */}
             <div
                 ref={containerRef}
-                className={`flex-1 overflow-hidden relative mx-auto `}
+                className="min-h-0 flex-1 overflow-hidden relative mx-auto"
                 style={{
                     maxWidth: '800px',
                     width: '100%',
-                    margin: '60px auto',
+                    margin: '68px auto 110px',
                     boxShadow: readerTheme === 'paper' ? '0 4px 20px rgba(0,0,0,0.1)' : '0 4px 20px rgba(0,0,0,0.3)',
                     borderRadius: '4px',
                     background: currentTheme.bg
@@ -538,36 +578,23 @@ const EpubViewer = () => {
 
             {/* Footer */}
             <div
-                className={`absolute bottom-0 left-0 right-0 z-50 transition-all duration-300 ${showControls ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0'
+                className={`absolute bottom-0 left-0 right-0 z-50 transition-all duration-200 ${showControls ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0 pointer-events-none'
                     }`}
                 style={{ background: `linear-gradient(to top, ${currentTheme.bg}, transparent)` }}
             >
                 <div className="px-6 py-4 space-y-3">
                     {/* Progress Slider */}
-                    <div className="flex items-center gap-3">
-                        <span className="text-xs font-mono w-10 text-right" style={{ color: currentTheme.text }}>{sliderValue !== null ? sliderValue : progress}%</span>
-                        <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            value={sliderValue !== null ? sliderValue : progress}
-                            onInput={handleSliderChange}
-                            onChange={() => { }}
-                            onMouseUp={handleSliderCommit}
-                            onTouchEnd={handleSliderCommit}
-                            className="flex-1 h-2 rounded-lg appearance-none cursor-pointer"
-                            style={{
-                                background: `linear-gradient(to right, ${currentTheme.accent} ${sliderValue !== null ? sliderValue : progress}%, ${currentTheme.text}30 ${sliderValue !== null ? sliderValue : progress}%)`,
-                                accentColor: currentTheme.accent
-                            }}
-                        />
-                        <span className="text-xs font-mono w-10" style={{ color: currentTheme.text }}>100%</span>
+                    <div style={{ color: currentTheme.text }}>
+                        <ReaderSlider min={0} max={100} value={progress} onCommit={goToPercentage} label="Reading progress slider" suffix="%" disabled={!locationsReady || isLoading}/>
+                        {!locationsReady && <p className="text-[11px]" role="status">{locationError || 'Preparing page index…'}</p>}
                     </div>
 
                     {/* Navigation */}
                     <div className="flex justify-between items-center">
                         <button
                             onClick={goPrev}
+                            aria-label="Previous page"
+                            disabled={isLoading}
                             className="flex items-center gap-2 px-4 py-2 rounded-lg transition"
                             style={{ background: `${currentTheme.text}10`, color: currentTheme.text }}
                         >
@@ -580,14 +607,18 @@ const EpubViewer = () => {
                                 setGoToPageInput(String(progress));
                                 setShowGoToPage(true);
                             }}
+                            disabled={!locationsReady}
+                            aria-label="Jump to percentage"
                             className="font-mono text-sm font-bold px-4 py-1.5 rounded-full transition hover:scale-105"
                             style={{ background: `${currentTheme.text}15`, color: currentTheme.text }}
                         >
-                            {sliderValue !== null ? sliderValue : progress}% • Page ~{currentPage}/{totalPages}
+                            {progress}% · {locationsReady ? `Location ${currentPage}/${totalPages}` : 'Indexing…'}
                         </button>
 
                         <button
                             onClick={goNext}
+                            aria-label="Next page"
+                            disabled={isLoading}
                             className="flex items-center gap-2 px-4 py-2 rounded-lg transition"
                             style={{ background: `${currentTheme.text}10`, color: currentTheme.text }}
                         >
@@ -597,6 +628,8 @@ const EpubViewer = () => {
                     </div>
                 </div>
             </div>
+
+            {navigationError && <div className="absolute bottom-32 inset-x-4 z-[60] rounded-lg bg-amber-50 p-3 text-sm text-amber-900 shadow" role="status">{navigationError}<button className="ml-2 underline" onClick={() => setNavigationError('')}>Dismiss</button></div>}
 
             {/* Go to Page Modal */}
             {showGoToPage && (

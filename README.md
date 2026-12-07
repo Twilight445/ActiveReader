@@ -36,7 +36,7 @@
     *   📚 Library & Reading Progress
     *   🖊️ Highlights & Notes
     *   🏆 XP, Level & Streaks
-    *   🎨 Generated Image Gallery & Activities
+    *   🧠 Saved Activities (PDF/EPUB files and image galleries stay on the device)
 *   **Batch Auto-Save**: Optimized background syncing ensures your data is safe without freezing the UI.
 
 ### 📓 The Notebook
@@ -53,7 +53,7 @@ A dedicated "Second Brain" for every book:
 *   **Frontend**: React 19, Vite, Tailwind CSS.
 *   **State Management**: Zustand (with Persistence & Batched Updates).
 *   **AI Engine**: Google Gemini 2.5 Flash (via `google-generative-ai` SDK).
-*   **Backend / Sync**: Firebase Firestore with a user-entered sync key.
+*   **Backend / Sync**: Firebase Authentication and private, owner-scoped Firestore synchronization.
 *   **PDF Core**: `react-pdf` with custom canvas layers.
 *   **Visualizations**: `mermaid` (Graphs), `framer-motion` (Animations).
 

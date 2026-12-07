@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import { Save, Sparkles, Check } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
 
@@ -12,15 +12,6 @@ const ActiveRecallInput = ({ bookId, pageNumber, onComplete = null, customFooter
 
     const textareaRef = useRef(null);
     const addUserSummary = useAppStore((state) => state.addUserSummary);
-
-    // Focus textarea on mount
-    useEffect(() => {
-        if (textareaRef.current && window.matchMedia("(pointer: fine)").matches) {
-            textareaRef.current.focus();
-            // Move cursor to end
-            textareaRef.current.setSelectionRange(textareaRef.current.value.length, textareaRef.current.value.length);
-        }
-    }, []);
 
     const charCount = text.replace(/[•\s-]/g, '').length;
 

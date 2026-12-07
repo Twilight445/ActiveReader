@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import { localDb } from '../services/db';
 import { db } from '../firebase';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, arrayUnion, arrayRemove } from 'firebase/firestore';
-import useSettingsStore from './useSettingsStore';
+import useCloudSyncStore, { getSyncUid, reportSyncFailure, cloudErrorMessage } from './useCloudSyncStore';
 
 import { favoriteKey } from '../services/notebookActivities';
 
@@ -11,7 +11,7 @@ const itemKey = (type, item) => type === 'questions' ? favoriteKey(item) : Strin
 
 function syncItemChange(type, items, removed) {
   const [item] = items;
-  const syncId = useSettingsStore.getState().syncId;
+  const syncId = getSyncUid();
   if (!syncId || item?.bookId == null) return;
   const bookId = String(item.bookId);
   const ref = doc(db, 'sync_users', syncId, 'book_data', bookId + '_' + type);
@@ -21,25 +21,29 @@ function syncItemChange(type, items, removed) {
     type, bookId,
     items: removed ? arrayRemove(...items) : arrayUnion(...items),
     removedKeys: removed ? arrayUnion(...keys) : arrayRemove(...keys)
-  }, { merge: true }).catch(error => console.warn('Annotation sync failed', { type, code: error.code }));
+  }, { merge: true }).catch(error => reportSyncFailure(syncId, error));
 }
 
 const progressTimers = new Map();
 
 function queueProgressSync(book, getState) {
-  const syncId = useSettingsStore.getState().syncId;
+  const syncId = getSyncUid();
   if (!syncId) return;
   const bookId = String(book.id);
   clearTimeout(progressTimers.get(bookId));
   progressTimers.set(bookId, setTimeout(() => {
     progressTimers.delete(bookId);
-    if (useSettingsStore.getState().syncId !== syncId ||
+    if (getSyncUid() !== syncId ||
         !getState().library.some(entry => String(entry.id) === bookId)) return;
-    const { progress, totalPages, epubLocation } = book;
-    const fields = { progress, totalPages, lastRead: new Date().toISOString() };
+    const { progress, totalPages, epubLocation, lastRead } = book;
+    const fields = { progress: progress ?? null, totalPages: totalPages ?? 0, lastRead };
+    // A book added offline may not have a cloud document yet.
+    for (const key of ['title', 'type', 'format', 'url']) {
+      if (book[key] !== undefined) fields[key] = book[key];
+    }
     if (epubLocation != null) Object.assign(fields, { epubLocation });
     void setDoc(doc(db, 'sync_users', syncId, 'books', bookId), fields, { merge: true })
-      .catch(error => console.warn('Progress sync failed', { code: error.code }));
+      .catch(error => reportSyncFailure(syncId, error));
   }, 400));
 }
 
@@ -161,7 +165,7 @@ const useAppStore = create(
           set((state) => ({ library: [newBook, ...state.library], activeBook: { ...newBook, fileData: file }, currentScreen: 'READER' }));
 
           // Sync with Cloud
-          const syncId = useSettingsStore.getState().syncId;
+          const syncId = getSyncUid();
           if (syncId) {
             get().saveUserDataToCloud(bookId.toString());
           }
@@ -170,8 +174,8 @@ const useAppStore = create(
 
       // --- 2. CLOUD REGISTRATION (Metadata Only) ---
       uploadToCloud: async (file) => {
-        const syncId = useSettingsStore.getState().syncId;
-        if (!syncId) { alert("Please set a Cloud Sync Key in Settings first."); return; }
+        const syncId = getSyncUid();
+        if (!syncId) { alert('Connect your Google account in Settings before syncing. You can still add the book locally.'); return; }
 
         set({ isUploading: true });
         try {
@@ -192,10 +196,7 @@ const useAppStore = create(
             lastRead: new Date().toISOString()
           };
 
-          // 3. Save Metadata to Firestore
-          await setDoc(doc(db, "sync_users", syncId, "books", newBook.id), newBook);
-
-          // 4. Update Local State
+          // Open the locally saved file immediately, even if the network fails.
           set((state) => ({
             library: [newBook, ...state.library],
             activeBook: { ...newBook, fileData: file },
@@ -203,11 +204,10 @@ const useAppStore = create(
             isUploading: false
           }));
 
-          alert("Book registered! Metadata synced.\n\nNote: Since Cloud Storage is off, you must manually add this PDF on other devices if missing.");
-
+          void get().saveUserDataToCloud(bookId);
         } catch (error) {
-          console.error("Cloud Reg Failed:", error);
-          alert("Registration failed: " + error.message);
+          console.error('Local book registration failed:', error);
+          alert('Could not save the book locally. Check available browser storage.');
           set({ isUploading: false });
         }
       },
@@ -215,8 +215,8 @@ const useAppStore = create(
       // --- 3. SYNC LOGIC (Firestore) ---
       syncCloudLibrary: async () => {
         const state = get();
-        const syncId = useSettingsStore.getState().syncId;
-        if (!syncId) { alert("No Sync Key set."); return; }
+        const syncId = getSyncUid();
+        if (!syncId) { alert('Cloud sync is not connected. Open Settings to connect or retry.'); return; }
 
         set({ isSyncing: true });
         try {
@@ -228,25 +228,44 @@ const useAppStore = create(
           console.log(`Syncing ${books.length} books...`);
 
           for (const book of books) {
+            if (getSyncUid() !== syncId) throw new Error('Cloud connection changed');
             await get().saveUserDataToCloud(book.id.toString(), true);
           }
 
-          setTimeout(() => {
-            set({ isSyncing: false });
-            alert(`Full Sync Completed! (${books.length} books scanned)`);
-          }, 800);
-        } catch (e) {
-          console.error(e);
           set({ isSyncing: false });
-          alert("Sync Failed: " + e.message);
+          alert(`Full Sync Completed! (${books.length} books synced)`);
+        } catch (e) {
+          set({ isSyncing: false });
+          alert(useCloudSyncStore.getState().error || cloudErrorMessage(e));
         }
       },
 
       initializeSync: (syncId) => {
         if (!syncId) return () => { };
 
+        let closed = false;
+        const subscriptions = [];
+        const confirmed = new Set();
+        const stop = () => {
+          closed = true;
+          subscriptions.forEach(unsubscribe => unsubscribe());
+        };
+        const isCurrent = () => !closed && useCloudSyncStore.getState().user?.uid === syncId;
+        const confirm = (name, snapshot) => {
+          if (!isCurrent() || snapshot.metadata.fromCache) return;
+          confirmed.add(name);
+          if (confirmed.size === 3) useCloudSyncStore.getState().markReady(syncId);
+        };
+        const onFailure = (error) => {
+          if (!isCurrent()) return;
+          stop();
+          reportSyncFailure(syncId, error);
+        };
+
         // Listener for Books
-        const unsubBooks = onSnapshot(collection(db, "sync_users", syncId, "books"), (snapshot) => {
+        subscriptions.push(onSnapshot(collection(db, "sync_users", syncId, "books"), { includeMetadataChanges: true }, (snapshot) => {
+          if (!isCurrent() || snapshot.metadata.fromCache) return;
+          confirm('books', snapshot);
           const cloudBooks = [];
           snapshot.forEach(doc => cloudBooks.push({ ...doc.data(), id: doc.id }));
 
@@ -271,7 +290,10 @@ const useAppStore = create(
 
               if (existingIdx >= 0) {
                 const existing = newLib[existingIdx];
-                newLib[existingIdx] = { ...existing, ...cBook, id: existing.id, fileData: existing.fileData };
+                // A delayed server snapshot must not move the reader backwards.
+                const newerLocal = (existing.lastRead || '') >= (cBook.lastRead || '');
+                const localProgress = newerLocal ? { progress: existing.progress, totalPages: existing.totalPages, epubLocation: existing.epubLocation, lastRead: existing.lastRead } : {};
+                newLib[existingIdx] = { ...existing, ...cBook, ...localProgress, id: existing.id, fileData: existing.fileData };
               } else {
                 newLib.push(cBook);
               }
@@ -296,12 +318,12 @@ const useAppStore = create(
               // gallery remains local-only to prevent size issues
             };
           });
-        }, (error) => {
-          console.warn("Firestore sync books permission denied / failed:", error.message);
-        });
+        }, onFailure));
 
         // Listener for Book Data Subcollections (to bypass 1MB limit)
-        const unsubData = onSnapshot(collection(db, "sync_users", syncId, "book_data"), (snapshot) => {
+        subscriptions.push(onSnapshot(collection(db, "sync_users", syncId, "book_data"), { includeMetadataChanges: true }, (snapshot) => {
+          if (!isCurrent() || snapshot.metadata.fromCache) return;
+          confirm('data', snapshot);
           if (snapshot.empty) return;
 
           set(state => {
@@ -329,12 +351,12 @@ const useAppStore = create(
               favorites: dedupeFavorites([...state.favorites, ...incomingFavorites].filter(item => visible("questions", item)))
             };
           });
-        }, (error) => {
-          console.warn("Firestore sync book data permission denied / failed:", error.message);
-        });
+        }, onFailure));
 
         // Listener for User Stats
-        const unsubStats = onSnapshot(doc(db, "sync_users", syncId), (docSnap) => {
+        subscriptions.push(onSnapshot(doc(db, "sync_users", syncId), { includeMetadataChanges: true }, (docSnap) => {
+          if (!isCurrent() || docSnap.metadata.fromCache) return;
+          confirm('stats', docSnap);
           if (docSnap.exists()) {
             const data = docSnap.data();
             set(state => {
@@ -342,21 +364,18 @@ const useAppStore = create(
               return {};
             });
           }
-        }, (error) => {
-          console.warn("Firestore sync user stats permission denied / failed:", error.message);
-        });
+        }, onFailure));
 
-        return () => {
-          unsubBooks();
-          unsubData();
-          unsubStats();
-        };
+        return stop;
       },
 
       saveUserDataToCloud: async (targetBookId, reportFailure = false) => {
         const state = get();
-        const syncId = useSettingsStore.getState().syncId;
-        if (!syncId) return;
+        const syncId = getSyncUid();
+        if (!syncId) {
+          if (reportFailure) throw new Error('Cloud sync is not connected');
+          return;
+        }
 
         try {
           // Save Stats
@@ -370,7 +389,8 @@ const useAppStore = create(
           // Save Book Data
           const bookId = targetBookId?.toString() || (state.activeBook ? state.activeBook.id.toString() : null);
           if (bookId) {
-            const bookMeta = state.library.find(b => b.id.toString() === bookId);
+            if (getSyncUid() !== syncId) throw new Error('Cloud connection changed');
+            const bookMeta = get().library.find(b => b.id.toString() === bookId);
             if (!bookMeta) return;
 
             const cleanBook = Object.fromEntries(Object.entries(bookMeta).filter(([key, value]) => key !== 'fileData' && value !== undefined));
@@ -381,7 +401,7 @@ const useAppStore = create(
               highlights: null,
               summaries: null,
               questions: null,
-              lastRead: new Date().toISOString()
+              lastRead: bookMeta.lastRead || new Date().toISOString()
             };
             
 
@@ -406,13 +426,12 @@ const useAppStore = create(
             console.log(`Cloud Sync Success for Book: ${bookId} (Chunked Data)`);
           }
         } catch (e) {
+          reportSyncFailure(syncId, e);
           if (reportFailure) throw e;
           // Enhanced error handling for size limit
           if (e.message && e.message.includes('exceeds the maximum allowed size')) {
             console.error('Cloud Sync Error: Document too large. Try removing some favorites or highlights.');
             // Don't throw - fail silently to not break user experience
-          } else {
-            console.error('Cloud Sync Error:', e);
           }
         }
       },
@@ -467,14 +486,14 @@ const useAppStore = create(
         }
 
         // 2. Delete from Cloud (Firestore)
-        const syncId = useSettingsStore.getState().syncId;
+        const syncId = getSyncUid();
         if (syncId) {
           try {
             // Delete Book Metadata
             await deleteDoc(doc(db, "sync_users", syncId, "books", bookId.toString()));
             console.log(`Deleted book ${bookId} from Cloud.`);
           } catch (e) {
-            console.error("Failed to delete from cloud", e);
+            reportSyncFailure(syncId, e);
           }
         }
 
@@ -486,20 +505,24 @@ const useAppStore = create(
       },
 
       // ... (Keep mistakes, highlights, userSummaries, etc.) ...
-      updateBookProgress: (page, total, epubLocation) => set((state) => {
-        if (!state.activeBook) return {};
+      updateBookProgress: (page, total, epubLocation) => {
+        const state = get();
+        if (!state.activeBook) return;
+        const progress = page == null ? state.activeBook.progress : page;
+        const totalPages = total || state.activeBook.totalPages;
+        const location = epubLocation === undefined ? state.activeBook.epubLocation : epubLocation;
+        if (progress === state.activeBook.progress && totalPages === state.activeBook.totalPages && location === state.activeBook.epubLocation) return;
         const updatedBook = {
           ...state.activeBook,
-          progress: page !== null ? page : state.activeBook.progress,
-          totalPages: total || state.activeBook.totalPages,
-          epubLocation: epubLocation !== undefined ? epubLocation : state.activeBook.epubLocation
+          progress, totalPages, epubLocation: location,
+          lastRead: new Date().toISOString()
         };
         const updatedLibrary = state.library.map(b => String(b.id) === String(updatedBook.id)
-          ? { ...b, progress: updatedBook.progress, totalPages: updatedBook.totalPages, epubLocation: updatedBook.epubLocation }
+          ? { ...b, progress: updatedBook.progress, totalPages: updatedBook.totalPages, epubLocation: updatedBook.epubLocation, lastRead: updatedBook.lastRead }
           : b);
+        set({ activeBook: updatedBook, library: updatedLibrary });
         queueProgressSync(updatedBook, get);
-        return { activeBook: updatedBook, library: updatedLibrary };
-      }),
+      },
 
       updateBookStructure: (structure) => {
         set((state) => {

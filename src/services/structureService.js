@@ -7,9 +7,9 @@ import { generateWithPawan } from './pawanService';
  * Checks for Built-in PDF Outline (Bookmarks).
  * If found, returns { startPage, chapters: [{ title, page }] }
  */
-export const getPdfOutline = async (fileBlob) => {
+export const getPdfOutline = async (fileBlob, openedPdf = null) => {
     try {
-        const pdf = await getOrLoadPdf(fileBlob);
+        const pdf = openedPdf || await getOrLoadPdf(fileBlob);
         const outline = await pdf.getOutline();
 
         if (!outline || outline.length === 0) return null;

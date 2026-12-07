@@ -77,7 +77,7 @@ const CheckpointPrompt = ({ show, onStartActivity, onSkip, page, isGenerating, h
   if (isMinimized) {
     return (
       <div
-        className="fixed bottom-6 right-6 z-50 bg-white dark:bg-gray-800 p-3 rounded-full shadow-lg border-2 border-indigo-500 cursor-pointer hover:scale-110 transition-transform flex items-center gap-2"
+        className="fixed bottom-32 right-4 z-50 bg-white dark:bg-gray-800 p-3 rounded-full shadow-lg border-2 border-indigo-500 cursor-pointer hover:scale-110 transition-transform flex items-center gap-2"
         onClick={() => setIsMinimized(false)}
       >
         {isGenerating ? <Loader2 className="animate-spin text-indigo-600 dark:text-indigo-400" size={24} /> : <BrainCircuit className="text-indigo-600 dark:text-indigo-400" size={24} />}
@@ -87,7 +87,7 @@ const CheckpointPrompt = ({ show, onStartActivity, onSkip, page, isGenerating, h
   }
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 animate-in slide-in-from-right duration-500">
+    <div className="fixed bottom-32 right-4 z-50 animate-in slide-in-from-right duration-200">
       <div className="relative">
         {/* Header Control Container - Inside relative but moved in */}
         <div className="absolute top-2 right-2 flex gap-1 z-[60]">
@@ -111,7 +111,7 @@ const CheckpointPrompt = ({ show, onStartActivity, onSkip, page, isGenerating, h
         </div>
 
         {/* Content - Smaller & Compact */}
-        <div className="w-72 sm:w-80 max-h-[75vh] overflow-y-auto shadow-2xl rounded-2xl border-2 border-indigo-200 dark:border-indigo-700 bg-white dark:bg-gray-800">
+        <div className="w-72 sm:w-80 max-w-[calc(100vw-2rem)] max-h-[55dvh] overflow-y-auto shadow-2xl rounded-2xl border-2 border-indigo-200 dark:border-indigo-700 bg-white dark:bg-gray-800">
           <ActiveRecallInput
             bookId={activeBook?.id}
             pageNumber={page}
