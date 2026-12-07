@@ -108,17 +108,11 @@ const EpubViewer = () => {
 
                 applyTheme(rendition, readerTheme);
 
-                if (activeBook.epubLocation) {
-                    await rendition.display(activeBook.epubLocation);
-                } else {
-                    await rendition.display();
-                }
-
-                // Track location changes
-                rendition.on('locationChanged', async (location) => {
-                    setCurrentCfi(location.start.cfi);
+                rendition.on('relocated', async ({ start }) => {
+                    const cfi = start.cfi;
+                    setCurrentCfi(cfi);
                     if (book.locations.length()) {
-                        const pct = book.locations.percentageFromCfi(location.start.cfi);
+                        const pct = book.locations.percentageFromCfi(cfi);
                         const newProgress = Math.round(pct * 100);
                         setProgress(newProgress);
                         setCurrentPage(Math.ceil(pct * book.locations.length()) || 1);
@@ -126,7 +120,7 @@ const EpubViewer = () => {
                         // Check for checkpoint trigger
                         checkForCheckpoint(newProgress);
                     }
-                    updateBookProgress(null, null, location.start.cfi);
+                    updateBookProgress(null, null, cfi);
 
                     // Extract current visible text for AI context
                     try {
@@ -136,6 +130,12 @@ const EpubViewer = () => {
                         console.warn('Could not extract text:', e);
                     }
                 });
+
+                if (activeBook.epubLocation) {
+                    await rendition.display(activeBook.epubLocation);
+                } else {
+                    await rendition.display();
+                }
 
                 // Tap zones
                 rendition.on('click', (e) => {
