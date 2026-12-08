@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { X, Save, Key, Image as ImageIcon, Settings as SettingsIcon, ShieldCheck, Cloud, Zap } from 'lucide-react';
 import useSettingsStore from '../../store/useSettingsStore';
 import useCloudSyncStore from '../../store/useCloudSyncStore';
+import { GEMINI_MODELS, listGeminiModels, normalizeGeminiModel, testGeminiConnection } from '../../services/geminiService';
+import { configuredKey } from '../../services/providerPlan';
 
 const SettingsOverlay = ({ onClose }) => {
     const settings = useSettingsStore();
@@ -9,6 +11,7 @@ const SettingsOverlay = ({ onClose }) => {
 
     const [form, setForm] = useState({
         geminiApiKey: settings.geminiApiKey,
+        geminiModel: normalizeGeminiModel(settings.geminiModel),
         pawanApiKey: settings.pawanApiKey,
         ocrSpaceApiKey: settings.ocrSpaceApiKey,
         freepikApiKey: settings.freepikApiKey,
@@ -23,9 +26,33 @@ const SettingsOverlay = ({ onClose }) => {
         manualChapterMode: settings.manualChapterMode,
         enablePeriodicCheckpoints: settings.enablePeriodicCheckpoints
     });
+    const [geminiBusy, setGeminiBusy] = useState('');
+    const [geminiStatus, setGeminiStatus] = useState(null);
+    const [discoveredModels, setDiscoveredModels] = useState([]);
+    const geminiKey = configuredKey(form.geminiApiKey, import.meta.env.VITE_GEMINI_API_KEY);
+    const modelOptions = [...new Set([...GEMINI_MODELS, ...discoveredModels, ...(form.geminiModel !== 'auto' ? [form.geminiModel] : [])])];
+
+    const checkGemini = async (action) => {
+        if (geminiBusy) return;
+        if (!geminiKey) { setGeminiStatus({ success: false, message: 'Enter a Gemini API key first.' }); return; }
+        setGeminiBusy(action);
+        setGeminiStatus(null);
+        try {
+            if (action === 'models') {
+                const models = await listGeminiModels(geminiKey);
+                setDiscoveredModels(models);
+                setGeminiStatus({ success: models.length > 0, message: models.length ? `${models.length} text/vision models listed. Test connection to verify actual generation access.` : 'No compatible Flash models were listed for this key.' });
+            } else {
+                const model = await testGeminiConnection(geminiKey, form.geminiModel);
+                setGeminiStatus({ success: true, message: `Connection verified. Gemini generated valid JSON using ${model}.` });
+            }
+        } catch (error) { setGeminiStatus({ success: false, message: error.message }); }
+        finally { setGeminiBusy(''); }
+    };
 
     const handleSave = () => {
         settings.setGeminiApiKey(form.geminiApiKey.trim());
+        settings.setGeminiModel(form.geminiModel);
         settings.setPawanApiKey(form.pawanApiKey.trim());
         settings.setOcrSpaceApiKey(form.ocrSpaceApiKey.trim());
         settings.setFreepikApiKey(form.freepikApiKey.trim());
@@ -93,6 +120,12 @@ const SettingsOverlay = ({ onClose }) => {
                             <span className="font-semibold text-gray-700">Enable Smart PDF Scanning (OCR)</span>
                             <button onClick={settings.togglePdfScanning} className={`w-12 h-6 rounded-full transition-colors relative ${settings.enablePdfScanning ? 'bg-green-500' : 'bg-gray-300'}`}>
                                 <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${settings.enablePdfScanning ? 'left-7' : 'left-1'}`} />
+                            </button>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                            <div><span className="font-semibold text-gray-700">Automatic AI chapter detection</span><p className="text-xs text-gray-500">Optional extra AI request on opening a PDF. Built-in outlines work without it.</p></div>
+                            <button aria-label="Automatic AI chapter detection" aria-pressed={settings.enableAutoChapterAnalysis} onClick={settings.toggleAutoChapterAnalysis} className={`w-12 h-6 shrink-0 rounded-full transition-colors relative ${settings.enableAutoChapterAnalysis ? 'bg-green-500' : 'bg-gray-300'}`}>
+                                <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${settings.enableAutoChapterAnalysis ? 'left-7' : 'left-1'}`} />
                             </button>
                         </div>
                         <div className="flex items-center justify-between">
@@ -209,7 +242,7 @@ const SettingsOverlay = ({ onClose }) => {
                                 onChange={(e) => setForm({ ...form, preferredAiProvider: e.target.value })}
                                 className="w-full border border-purple-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500 outline-none bg-white"
                             >
-                                <option value="GEMINI">Gemini 2.5 Flash (Google)</option>
+                                <option value="GEMINI">Gemini (Google)</option>
                                 <option value="COSMOSRP_2_5">CosmosRP-2.5 (Pawan - Vision)</option>
                                 <option value="COSMOSRP_2_1">CosmosRP-2.1 (Pawan - Vision)</option>
                                 <option value="GPT_OSS">GPT-OSS 20B (Pawan)</option>
@@ -236,7 +269,7 @@ const SettingsOverlay = ({ onClose }) => {
                         <div className="flex items-center justify-between pt-2">
                             <div>
                                 <span className="font-semibold text-gray-700 text-sm">Auto-Fallback</span>
-                                <p className="text-xs text-gray-500 mt-0.5">Switch to backup models if primary fails</p>
+                                <p className="text-xs text-gray-500 mt-0.5">Switch to another configured AI provider if needed. Gemini Auto switches models with the same key.</p>
                             </div>
                             <button
                                 onClick={settings.toggleAutoFallback}
@@ -323,17 +356,30 @@ const SettingsOverlay = ({ onClose }) => {
                             <Key size={16} /> API Keys
                         </h3>
                         <div className="space-y-1">
-                            <label className="text-xs font-semibold text-gray-600">Gemini API Key</label>
+                            <label htmlFor="gemini-api-key" className="text-xs font-semibold text-gray-600">Gemini API Key</label>
                             <input
+                                id="gemini-api-key"
                                 type="password"
                                 value={form.geminiApiKey}
-                                onChange={(e) => setForm({ ...form, geminiApiKey: e.target.value })}
+                                disabled={!!geminiBusy}
+                                onChange={(e) => { setForm({ ...form, geminiApiKey: e.target.value }); setGeminiStatus(null); setDiscoveredModels([]); }}
                                 placeholder="Enter Gemini API Key..."
                                 className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
                             />
+                            <label htmlFor="gemini-model" className="text-xs font-semibold text-gray-600 block mt-3">Gemini model</label>
+                            <select id="gemini-model" value={form.geminiModel} disabled={!!geminiBusy} onChange={e => { setForm({ ...form, geminiModel: e.target.value }); setGeminiStatus(null); }} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+                                <option value="auto">Auto (recommended — Flash/Flash-Lite)</option>
+                                {modelOptions.map(model => <option key={model} value={model}>{model}</option>)}
+                            </select>
+                            <p className="text-xs text-gray-500">Auto starts with Gemini 3.5 Flash-Lite and switches models on overload. A specific model stays pinned.</p>
+                            <div className="flex flex-wrap gap-2 pt-2">
+                                <button type="button" onClick={() => checkGemini('test')} disabled={!!geminiBusy || !geminiKey} className="rounded-lg bg-indigo-600 text-white px-3 py-2 text-xs font-semibold disabled:opacity-50">{geminiBusy === 'test' ? 'Testing Gemini…' : 'Test Gemini connection'}</button>
+                                <button type="button" onClick={() => checkGemini('models')} disabled={!!geminiBusy || !geminiKey} className="rounded-lg border border-indigo-200 bg-white text-indigo-700 px-3 py-2 text-xs font-semibold disabled:opacity-50">{geminiBusy === 'models' ? 'Loading models…' : 'Load available models'}</button>
+                            </div>
+                            {geminiStatus && <p role="status" className={`rounded-lg p-2 text-xs break-words ${geminiStatus.success ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>{geminiStatus.message}</p>}
                         </div>
                         <div className="space-y-1">
-                            <label className="text-xs font-semibold text-gray-600">Pawan API Key <span className="text-purple-500">(Optional - Free tier available)</span></label>
+                            <label className="text-xs font-semibold text-gray-600">Pawan API Key <span className="text-purple-500">(Optional)</span></label>
                             <input
                                 type="password"
                                 value={form.pawanApiKey}

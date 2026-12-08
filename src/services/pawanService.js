@@ -1,4 +1,5 @@
 import useSettingsStore from '../store/useSettingsStore';
+import { configuredKey } from './providerPlan';
 
 /**
  * Pawan.krd API Service
@@ -52,7 +53,7 @@ export const generateWithPawan = async (
     useInstructed = false
 ) => {
     const { pawanApiKey } = useSettingsStore.getState();
-    const apiKey = pawanApiKey || import.meta.env.VITE_PAWAN_API_KEY;
+    const apiKey = configuredKey(pawanApiKey, import.meta.env.VITE_PAWAN_API_KEY);
 
     const model = MODELS[modelKey];
     if (!model) {

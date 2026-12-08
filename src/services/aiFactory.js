@@ -1,17 +1,8 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import { parseActivities } from './activityResponse';
 import useSettingsStore from '../store/useSettingsStore';
 import { generateWithPawan } from './pawanService';
-
-// --- CONFIGURATION ---
-const getGenAI = () => {
-  const { geminiApiKey } = useSettingsStore.getState();
-  const key = geminiApiKey || import.meta.env.VITE_GEMINI_API_KEY;
-  if (!key) {
-    throw new Error('Gemini API key is not configured. Please add it in Settings.');
-  }
-  return new GoogleGenerativeAI(key);
-}
+import { generateGemini } from './geminiService';
+import { buildProviderPlan, configuredKey } from './providerPlan';
 
 // --- PROMPTS ---
 const JSON_INSTRUCTION = String.raw`
@@ -49,34 +40,24 @@ Structure:
 `;
 
 // --- HELPER: Try a single provider ---
-const tryProvider = async (provider, mode, data, promptPrefix) => {
-  const textPrompt = `${promptPrefix} ${JSON_INSTRUCTION}`;
+const tryProvider = async (provider, mode, data, textPrompt, settings, geminiKey) => {
 
   if (provider === 'GEMINI') {
-    const genAI = getGenAI();
-    const model = genAI.getGenerativeModel({ model: import.meta.env.VITE_GEMINI_MODEL || "gemini-2.5-flash", generationConfig: { responseMimeType: "application/json" } }, { timeout: 45000 });
-
-    let result;
+    const parts = [{ text: textPrompt }];
     if (mode === 'VISION') {
-      const images = Array.isArray(data) ? data : [data];
-      const imageParts = images.map(img => ({
+      parts.push(...data.map(img => ({
         inlineData: { data: img, mimeType: "image/jpeg" }
-      }));
-      result = await model.generateContent([textPrompt, ...imageParts]);
+      })));
     } else {
-      result = await model.generateContent([textPrompt, data]);
+      parts.push({ text: data });
     }
-
-    const response = await result.response;
-    return response.text();
+    const result = await generateGemini({ key: geminiKey, model: settings.geminiModel, parts });
+    return result.text;
   }
   else if (provider === 'COSMOSRP_2_5' || provider === 'COSMOSRP_2_1') {
     // Pawan CosmosRP models
     const images = (mode === 'VISION') ? (Array.isArray(data) ? data : [data]) : null;
     const textData = (mode === 'TEXT') ? data : "";
-
-
-
     return await generateWithPawan(
       provider,
       mode === 'TEXT' ? `${textPrompt}\n\n${textData}` : textPrompt,
@@ -102,8 +83,7 @@ const tryProvider = async (provider, mode, data, promptPrefix) => {
  * @param {string} type - 'MICRO' or 'CHAPTER_END'.
  */
 export const generateActivities = async (parsedInput, type = 'MICRO') => {
-
-  const { enableAiFeatures, preferredAiProvider, enableAutoFallback, visionProvider } = useSettingsStore.getState();
+  const { enableAiFeatures } = useSettingsStore.getState();
   if (!enableAiFeatures) {
     throw new Error('Enable AI activities in Settings to generate a quiz.');
   }
@@ -114,67 +94,44 @@ export const generateActivities = async (parsedInput, type = 'MICRO') => {
     throw new Error('This section contains no readable text or page images.');
   }
 
-  // Determine provider order based on settings
-  let providerChain = [];
+  const prompt = type === 'CHAPTER_END' ? 'Create a chapter review with up to 12 quiz questions.' : 'Create study activities for this passage with up to 6 quiz questions.';
+  return generateStudyResponse(mode, data, `${prompt} ${JSON_INSTRUCTION}`, parseActivities);
+};
 
-  if (mode === 'VISION') {
-    // Vision mode - use vision-capable models
-    if (visionProvider === 'GEMINI') {
-      providerChain = ['GEMINI'];
-    } else if (visionProvider === 'COSMOSRP') {
-      providerChain = ['COSMOSRP_2_5', 'COSMOSRP_2_1'];
-    } else {
-      // AUTO mode
-      providerChain = ['GEMINI', 'COSMOSRP_2_5', 'COSMOSRP_2_1'];
-    }
-  } else {
-    // Text mode - respect user preference
-    if (preferredAiProvider === 'GEMINI') {
-      providerChain = enableAutoFallback
-        ? ['GEMINI', 'COSMOSRP_2_5', 'COSMOSRP_2_1', 'GPT_OSS']
-        : ['GEMINI'];
-    } else if (preferredAiProvider === 'COSMOSRP_2_5') {
-      providerChain = enableAutoFallback
-        ? ['COSMOSRP_2_5', 'COSMOSRP_2_1', 'GEMINI']
-        : ['COSMOSRP_2_5'];
-    } else if (preferredAiProvider === 'COSMOSRP_2_1') {
-      providerChain = enableAutoFallback
-        ? ['COSMOSRP_2_1', 'COSMOSRP_2_5', 'GEMINI']
-        : ['COSMOSRP_2_1'];
-    } else if (preferredAiProvider === 'GPT_OSS') {
-      providerChain = enableAutoFallback
-        ? ['GPT_OSS', 'GEMINI', 'COSMOSRP_2_5']
-        : ['GPT_OSS'];
-    }
-  }
-
+/** Shared route for activities and optional chapter detection. */
+export async function generateStudyResponse(mode, data, prompt, parseResponse) {
   const settings = useSettingsStore.getState();
-  const configured = providerChain.filter(provider => provider !== 'GEMINI' || settings.geminiApiKey || import.meta.env.VITE_GEMINI_API_KEY);
+  const geminiKey = configuredKey(settings.geminiApiKey, import.meta.env.VITE_GEMINI_API_KEY);
+  const pawanKey = configuredKey(settings.pawanApiKey, import.meta.env.VITE_PAWAN_API_KEY);
+  const configured = buildProviderPlan(settings, mode, { geminiKey, pawanKey });
   if (!configured.length) throw new Error('Add a Gemini API key or select an available provider in Settings.');
-  const prompt = type === 'CHAPTER_END' ? 'Create a chapter review.' : 'Create study activities for this passage.';
-  const failures = providerChain.includes('GEMINI') && !configured.includes('GEMINI')
-    ? ['Gemini requires an API key in Settings'] : [];
+  const failures = [];
   for (const provider of configured) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    // Gemini already retries and switches models within one bounded request.
+    for (let attempt = 0; attempt < (provider === 'GEMINI' ? 1 : 2); attempt++) {
       try {
-        return parseActivities(await tryProvider(provider, mode, data, prompt));
+        return parseResponse(await tryProvider(provider, mode, data, prompt, settings, geminiKey));
       } catch (error) {
         const status = Number(error.status) || 0;
         const temporary = [408, 500, 502, 503, 504].includes(status);
-        console.warn('Activity request failed', { provider, status, attempt: attempt + 1 });
-        if (temporary && attempt === 0) {
-          await new Promise(resolve => setTimeout(resolve, 750));
+        if (provider !== 'GEMINI' && temporary && attempt === 0) {
+          await new Promise(resolve => setTimeout(resolve, 1000 + Math.random() * 250));
           continue;
         }
-        const reason = status === 429 ? 'quota or rate limit reached' :
-          [400, 401, 403].includes(status) ? 'check the provider key and access in Settings' :
-          status === 404 ? 'configured model unavailable' :
+        // The Gemini transport constructs safe, specific messages; never log
+        // raw provider responses or keys from any provider.
+        const reason = provider === 'GEMINI' && error.kind ? error.message :
+          status === 429 ? 'quota or rate limit reached (HTTP 429)' :
+          status === 400 ? 'request rejected (HTTP 400); check model and context' :
+          [401, 403].includes(status) ? `access denied (HTTP ${status}); check Pawan key and permissions in Settings` :
+          status === 404 ? 'configured model unavailable (HTTP 404)' :
+          temporary ? `provider temporarily unavailable (HTTP ${status})` :
           error.name === 'AbortError' ? 'request timed out, try a shorter passage' :
           String(error?.message).startsWith('The provider returned') ? error.message : 'request failed, check connectivity and provider availability';
-        failures.push(provider + ' — ' + reason);
+        failures.push(provider === 'GEMINI' ? reason : provider + ' — ' + reason);
         break;
       }
     }
   }
   throw new Error(failures.join(' • '));
-};
+}

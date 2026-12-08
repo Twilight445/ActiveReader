@@ -160,6 +160,59 @@ with TemporaryDirectory() as tmp:
         blank.rect(20, 30, 200, 300, fill=True)
         blank.showPage()
         blank.save()
+        fallback = browser.new_page(viewport={'width':390,'height':844}, is_mobile=True, has_touch=True, service_workers='block')
+        fallback.add_init_script("""localStorage.setItem('socsci-settings-storage', JSON.stringify({version:0,state:{geminiApiKey:'test-auto-key',geminiModel:'gemini-2.5-flash',enableAutoFallback:true,manualChapterMode:true,enablePdfScanning:false,imageGenProvider:'NONE'}}))""")
+        fallback.on('pageerror', lambda error: page_errors.append(str(error)))
+        fallback_calls = []
+        pawan_calls = []
+        fallback.route('https://api.pawan.krd/**', lambda route: (pawan_calls.append(route.request.url), route.abort()))
+        def gemini_fallback_provider(route):
+            req = route.request
+            assert req.headers.get('x-goog-api-key') == 'test-auto-key'
+            assert 'test-auto-key' not in req.url
+            if req.method == 'GET':
+                fallback_calls.append('list')
+                route.fulfill(json={'models':[{'name':'models/gemini-3.5-flash-lite','supportedGenerationMethods':['generateContent']},{'name':'models/gemini-3.1-flash-lite','supportedGenerationMethods':['generateContent']},{'name':'models/gemini-3.8-flash-tts','supportedGenerationMethods':['generateContent']}]})
+                return
+            data = req.post_data_json
+            parts = data['contents'][0]['parts']
+            current_model = req.url.split('/models/')[1].split(':')[0]
+            fallback_calls.append(current_model)
+            if current_model == 'gemini-3.5-flash-lite':
+                route.fulfill(status=503, json={'error':{'code':503,'message':'The service is overloaded'}})
+                return
+            assert current_model == 'gemini-3.1-flash-lite'
+            if '"ok":true' in parts[0]['text']:
+                assert len(parts) == 1
+                result = {'ok': True}
+            else:
+                assert parts[1]['inlineData']['mimeType'] == 'image/jpeg' and parts[1]['inlineData']['data']
+                result = {'quiz':[{'question':'Which shape is drawn?', 'options':['Rectangle','Circle'],'answer':'Rectangle'}]}
+            route.fulfill(json={'candidates':[{'content':{'parts':[{'text':json.dumps(result)}]},'finishReason':'STOP'}]})
+        fallback.route('https://generativelanguage.googleapis.com/**', gemini_fallback_provider)
+        fallback.goto(url)
+        fallback.locator('input[type=file]').first.set_input_files(scan)
+        expect(fallback.locator('.react-pdf__Page canvas').first).to_be_visible(timeout=15000)
+        assert not fallback_calls
+        fallback.get_by_role('button',name='Generate AI Activities').click()
+        expect(fallback.get_by_text('Which shape is drawn?',exact=True)).to_be_visible(timeout=20000)
+        assert fallback_calls == ['gemini-3.5-flash-lite','gemini-3.5-flash-lite','list','gemini-3.1-flash-lite'], fallback_calls
+        assert not pawan_calls, pawan_calls
+        fallback.get_by_role('button',name='Close activities').click()
+        fallback.get_by_role('button', name='Show reader controls').click()
+        fallback.get_by_role('button', name='Back to library').click()
+        fallback.get_by_role('button',name='Settings',exact=True).click()
+        expect(fallback.get_by_label('Gemini model')).to_have_value('auto')
+        fallback.get_by_role('button',name='Test Gemini connection').click()
+        expect(fallback.get_by_text('Connection verified. Gemini generated valid JSON using gemini-3.1-flash-lite.')).to_be_visible(timeout=15000)
+        fallback.get_by_role('button',name='Load available models').click()
+        expect(fallback.get_by_text('2 text/vision models listed.',exact=False)).to_be_visible(timeout=10000)
+        fallback.get_by_label('Gemini model').select_option('gemini-3.1-flash-lite')
+        fallback.get_by_role('button',name='Save Changes').click()
+        assert fallback.evaluate("JSON.parse(localStorage.getItem('socsci-settings-storage')).state.geminiModel") == 'gemini-3.1-flash-lite'
+        assert not pawan_calls and not page_errors, (pawan_calls, page_errors)
+        print('Gemini legacy model migration, repeated 503, same-key vision fallback, settings connection test, and no unconfigured provider traffic passed', flush=True)
+        fallback.close()
         # Configure a fresh session so the persisted settings are loaded before mounting.
         scanner = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, service_workers='block')
         scanner.add_init_script("""localStorage.setItem('socsci-settings-storage', JSON.stringify({version:0,state:{visionProvider:'COSMOSRP',manualChapterMode:true,enablePdfScanning:false,imageGenProvider:'NONE'}}))""")

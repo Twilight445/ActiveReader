@@ -12,7 +12,6 @@
     "typecheck": "tsc -p jsconfig.json"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.24.1",
     "epubjs": "^0.3.93",
     "firebase": "^12.8.0",
     "idb-keyval": "^6.2.2",
