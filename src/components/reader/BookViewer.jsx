@@ -8,6 +8,7 @@ import { useSmartTrigger } from '../../hooks/useSmartTrigger';
 import CheckpointPrompt from '../overlays/CheckpointPrompt';
 import ActivityOverlay from '../overlays/ActivityOverlay';
 import LoadingOverlay from '../overlays/LoadingOverlay';
+import SettingsOverlay from '../overlays/SettingsOverlay';
 import ReaderHeader from './ReaderHeader';
 import ReaderFooter from './ReaderFooter';
 import DictionaryModal from './DictionaryModal';
@@ -51,6 +52,7 @@ const BookViewer = () => {
   const [activityData, setActivityData] = useState(null);
   const generation = useRef(null);
   const [generationError, setGenerationError] = useState(null);
+  const [showAiSettings, setShowAiSettings] = useState(false);
   useEffect(() => () => { generation.current = null; }, [activeBook?.id]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isPromptDismissed, setIsPromptDismissed] = useState(false);
@@ -187,7 +189,7 @@ const BookViewer = () => {
       try {
         let structure = await getPdfOutline(book.fileData, doc);
         const settings = useSettingsStore.getState();
-        if (!structure && book.fileData && settings.enableAiFeatures && settings.enablePdfScanning) structure = await analyzeTextStructure(book.fileData);
+        if (!structure && book.fileData && settings.enableAiFeatures && settings.enableAutoChapterAnalysis) structure = await analyzeTextStructure(book.fileData);
         if (cancelled || useAppStore.getState().activeBook?.id !== book.id || !structure) return;
         const chapters = Array.isArray(structure.chapters) ? structure.chapters.filter(chapter => Number.isInteger(chapter.page) && chapter.page >= 1 && chapter.page <= numPages) : [];
         if (chapters.length) updateBookStructure({ ...structure, chapters });
@@ -691,11 +693,13 @@ const BookViewer = () => {
         handleStartActivity={handleStartActivity}
       />
 
-      {generationError && <div role="alert" className="fixed bottom-4 inset-x-3 mx-auto max-w-lg z-[120] rounded-xl bg-white text-gray-900 shadow-lg border p-4">
-        <p>{generationError.message}</p>
+      {generationError && !showAiSettings && <div role="alert" className="fixed bottom-4 inset-x-3 mx-auto max-w-lg z-[120] rounded-xl bg-white text-gray-900 shadow-lg border p-4 max-h-[60dvh] overflow-y-auto">
+        <p className="break-words">{generationError.message}</p>
         <button className="p-3 font-bold" onClick={() => handleStartActivity(generationError.triggerType, generationError.background)}>Retry generation</button>
+        <button className="p-3 font-bold text-indigo-600" onClick={() => setShowAiSettings(true)}>AI settings</button>
         <button className="p-3" onClick={() => setGenerationError(null)}>Dismiss</button>
       </div>}
+      {showAiSettings && <SettingsOverlay onClose={() => setShowAiSettings(false)} />}
       {isGenerating && generationMode === 'FOREGROUND' && <LoadingOverlay />}
 
       {/* CheckpointPrompt during background generation */}

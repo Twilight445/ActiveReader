@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { normalizeGeminiModel } from '../services/geminiService';
 
 const useSettingsStore = create(
     persist(
@@ -10,6 +11,7 @@ const useSettingsStore = create(
 
             // API Keys (defaulting to .env values initially if needed, but easier to keep empty or load once)
             geminiApiKey: import.meta.env.VITE_GEMINI_API_KEY || '',
+            geminiModel: normalizeGeminiModel(import.meta.env.VITE_GEMINI_MODEL || 'auto'),
             pawanApiKey: import.meta.env.VITE_PAWAN_API_KEY || '',
             ocrSpaceApiKey: import.meta.env.VITE_OCR_SPACE_API_KEY || '',
             freepikApiKey: import.meta.env.VITE_FREEPIK_API_KEY || '',
@@ -32,6 +34,7 @@ const useSettingsStore = create(
             // Feature Toggles
             enableAiFeatures: true,
             enablePdfScanning: true,
+            enableAutoChapterAnalysis: false,
             enableTimeline: true,
             readerDarkMode: false,
 
@@ -50,6 +53,7 @@ const useSettingsStore = create(
             setSyncId: (id) => set({ syncId: id }),
             setSyncOwnerUid: (uid) => set({ syncOwnerUid: uid }),
             setGeminiApiKey: (key) => set({ geminiApiKey: key }),
+            setGeminiModel: (model) => set({ geminiModel: normalizeGeminiModel(model) }),
             setPawanApiKey: (key) => set({ pawanApiKey: key }),
             setOcrSpaceApiKey: (key) => set({ ocrSpaceApiKey: key }),
             setFreepikApiKey: (key) => set({ freepikApiKey: key }),
@@ -69,6 +73,7 @@ const useSettingsStore = create(
 
             toggleAiFeatures: () => set((state) => ({ enableAiFeatures: !state.enableAiFeatures })),
             togglePdfScanning: () => set((state) => ({ enablePdfScanning: !state.enablePdfScanning })),
+            toggleAutoChapterAnalysis: () => set(state => ({ enableAutoChapterAnalysis: !state.enableAutoChapterAnalysis })),
             toggleTimeline: () => set((state) => ({ enableTimeline: !state.enableTimeline })),
             toggleReaderDarkMode: () => set(state => {
                 const dark = !['dark', 'night'].includes(state.readerTheme);
@@ -90,6 +95,7 @@ const useSettingsStore = create(
                 // Reset Keys? No, keep keys usually. But this resets EVERYTHING.
                 // Keeping keys empty as per original logic.
                 geminiApiKey: import.meta.env.VITE_GEMINI_API_KEY || '',
+                geminiModel: normalizeGeminiModel(import.meta.env.VITE_GEMINI_MODEL || 'auto'),
                 pawanApiKey: import.meta.env.VITE_PAWAN_API_KEY || '',
                 ocrSpaceApiKey: import.meta.env.VITE_OCR_SPACE_API_KEY || '',
                 freepikApiKey: import.meta.env.VITE_FREEPIK_API_KEY || '',
@@ -106,6 +112,7 @@ const useSettingsStore = create(
 
                 enableAiFeatures: true,
                 enablePdfScanning: true,
+                enableAutoChapterAnalysis: false,
                 enableTimeline: true,
                 readerDarkMode: false,
 

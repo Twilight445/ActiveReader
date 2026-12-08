@@ -1,7 +1,5 @@
 import { extractTextFromRange, getOrLoadPdf } from './pdfHelper';
-import { GoogleGenerativeAI } from "@google/generative-ai";
-import useSettingsStore from '../store/useSettingsStore';
-import { generateWithPawan } from './pawanService';
+import { generateStudyResponse } from './aiFactory';
 
 /**
  * Checks for Built-in PDF Outline (Bookmarks).
@@ -62,8 +60,6 @@ export const analyzeTextStructure = async (fileBlob) => {
     if (!text || text.length < 100) return null; // Scanned or empty
 
     // 3. AI Analysis with fallback
-    const { geminiApiKey, preferredAiProvider, enableAutoFallback } = useSettingsStore.getState();
-
     const prompt = `
     Analyze this book text (first 10 pages).
     Find the "Table of Contents" or identify where the actual chapters begin.
@@ -76,52 +72,7 @@ export const analyzeTextStructure = async (fileBlob) => {
     If unknown, return null.
     `;
 
-    // Build provider chain (text-only, no vision needed)
-    let providerChain = [];
-    if (preferredAiProvider === 'GEMINI') {
-        providerChain = enableAutoFallback ? ['GEMINI', 'COSMOSRP_2_5', 'GPT_OSS'] : ['GEMINI'];
-    } else if (preferredAiProvider === 'COSMOSRP_2_5') {
-        providerChain = enableAutoFallback ? ['COSMOSRP_2_5', 'GEMINI'] : ['COSMOSRP_2_5'];
-    } else if (preferredAiProvider === 'COSMOSRP_2_1') {
-        providerChain = enableAutoFallback ? ['COSMOSRP_2_1', 'GEMINI'] : ['COSMOSRP_2_1'];
-    } else if (preferredAiProvider === 'GPT_OSS') {
-        providerChain = enableAutoFallback ? ['GPT_OSS', 'GEMINI'] : ['GPT_OSS'];
-    }
-
-    // Try each provider
-    for (const provider of providerChain) {
-        try {
-            let responseText;
-            if (provider === 'GEMINI') {
-                const key = geminiApiKey || import.meta.env.VITE_GEMINI_API_KEY;
-                if (!key) {
-                    console.warn("No Gemini API key available");
-                    continue;
-                }
-                const genAI = new GoogleGenerativeAI(key);
-                const model = genAI.getGenerativeModel({ model: import.meta.env.VITE_GEMINI_MODEL || "gemini-2.5-flash" });
-                const result = await model.generateContent([prompt, text]);
-                const response = await result.response;
-                responseText = response.text();
-            } else {
-                // Use Pawan models
-                responseText = await generateWithPawan(
-                    provider,
-                    `${prompt}\n\n${text}`,
-                    null,
-                    provider.startsWith('COSMOSRP') // Use instructed for CosmosRP
-                );
-            }
-
-            const json = JSON.parse(responseText.replace(/```json|```/g, '').trim());
-            return json;
-
-        } catch (e) {
-            console.warn(`Structure analysis failed with ${provider}:`, e.status || "unavailable");
-            // Continue to next provider
-        }
-    }
-
-    console.error("All providers failed for structure analysis");
-    return null;
+    try {
+        return await generateStudyResponse('TEXT', text, prompt + '\nReturn only valid JSON.', raw => JSON.parse(raw.replace(/```json|```/g, '').trim()));
+    } catch { return null; } // Optional structure analysis never interrupts reading.
 };

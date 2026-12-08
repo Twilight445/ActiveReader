@@ -11,6 +11,7 @@ import EpubPageManager from '../../services/EpubPageManager';
 import CheckpointPrompt from '../overlays/CheckpointPrompt';
 import ActivityOverlay from '../overlays/ActivityOverlay';
 import LoadingOverlay from '../overlays/LoadingOverlay';
+import SettingsOverlay from '../overlays/SettingsOverlay';
 
 // AI Services
 import { saveActivities } from '../../services/saveActivities';
@@ -81,6 +82,7 @@ const EpubViewer = () => {
     const [showCheckpoint, setShowCheckpoint] = useState(false);
     const generation = useRef(null);
     const [generationError, setGenerationError] = useState(null);
+    const [showAiSettings, setShowAiSettings] = useState(false);
     useEffect(() => () => { generation.current = null; }, [activeBook?.id]);
     const [isGenerating, setIsGenerating] = useState(false);
     const [generationMode, setGenerationMode] = useState(null);
@@ -715,11 +717,13 @@ const EpubViewer = () => {
             )}
 
             {/* Loading Overlay for foreground generation */}
-            {generationError && <div role="alert" className="fixed bottom-4 inset-x-3 mx-auto max-w-lg z-[120] rounded-xl bg-white text-gray-900 shadow-lg border p-4">
-        <p>{generationError.message}</p>
+            {generationError && !showAiSettings && <div role="alert" className="fixed bottom-4 inset-x-3 mx-auto max-w-lg z-[120] rounded-xl bg-white text-gray-900 shadow-lg border p-4 max-h-[60dvh] overflow-y-auto">
+        <p className="break-words">{generationError.message}</p>
         <button className="p-3 font-bold" onClick={() => handleStartActivity(generationError.triggerType, generationError.background)}>Retry generation</button>
+        <button className="p-3 font-bold text-indigo-600" onClick={() => setShowAiSettings(true)}>AI settings</button>
         <button className="p-3" onClick={() => setGenerationError(null)}>Dismiss</button>
       </div>}
+      {showAiSettings && <SettingsOverlay onClose={() => setShowAiSettings(false)} />}
       {isGenerating && generationMode === 'FOREGROUND' && <LoadingOverlay />}
         </div>
     );

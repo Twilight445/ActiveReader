@@ -4,7 +4,7 @@
 
 ![Status](https://img.shields.io/badge/Status-Active_Development-green) ![Tech](https://img.shields.io/badge/Tech-React_|_Vite_|_Gemini_AI-blue) ![Sync](https://img.shields.io/badge/Sync-Firebase_Cloud-orange)
 
-**SocSci Flow** redefines digital reading. It's not just a PDF viewer; it's an **Active Learning Platform**. By combining a high-performance PDF engine with **Google Gemini 2.5**, it turns static text into an interactive classroom—generating quizzes, timelines, concept maps, and summaries in real-time as you read.
+**SocSci Flow** redefines digital reading. It's not just a PDF viewer; it's an **Active Learning Platform**. By combining a high-performance PDF engine with **Google Gemini**, it turns static text into an interactive classroom—generating quizzes, timelines, concept maps, and summaries in real-time as you read.
 
 ---
 
@@ -18,7 +18,7 @@
     *   **Paint Mode**: Draw diagrams or circle key points directly on the page.
 *   **Manual & Auto Modes**: Choose to finish chapters at your own pace or let the AI prompt you at natural checkpoints.
 
-### 🤖 Gemini 2.5 AI Tutor
+### 🤖 Gemini AI Tutor
 *   **Auto-Generated Activities**:
     *   **🧠 Micro-Quizzes**: MCQ sets to test understanding of the pages you just read.
     *   **🗺️ Concept Maps**: Visual Mermaid.js flowcharts generated instantly to explain complex topics.
@@ -52,7 +52,7 @@ A dedicated "Second Brain" for every book:
 
 *   **Frontend**: React 19, Vite, Tailwind CSS.
 *   **State Management**: Zustand (with Persistence & Batched Updates).
-*   **AI Engine**: Google Gemini 2.5 Flash (via `google-generative-ai` SDK).
+*   **AI Engine**: Gemini REST API with current Flash/Flash-Lite model selection, retries, and optional configured Pawan providers.
 *   **Backend / Sync**: Firebase Authentication and private, owner-scoped Firestore synchronization.
 *   **PDF Core**: `react-pdf` with custom canvas layers.
 *   **Visualizations**: `mermaid` (Graphs), `framer-motion` (Animations).
@@ -123,6 +123,6 @@ We welcome contributions! Please fork the repo and create a Pull Request.
 
 Run `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`. Deploy the generated `dist/` directory. Vercel uses the included Freepik rewrite. Other hosts need an equivalent route for Freepik image generation.
 
-Readers can enter provider keys in Settings. Vite embeds `VITE_*` variables in the public client bundle, so use per-user keys for a shared deployment. Set `VITE_GEMINI_MODEL` at build time to select a Gemini model enabled for your account. Open the Firebase setup guide before enabling cloud sync with personal data.
+Readers can enter provider keys in Settings. Vite embeds `VITE_*` variables in the public client bundle, so use per-user keys for a shared deployment. Gemini Auto starts with `gemini-3.5-flash-lite`, retries transient failures with backoff, and attempts other compatible Flash models using the same key. A legacy `gemini-2.5-flash` setting migrates to Auto. Use Settings → API Keys → Test Gemini connection to verify actual generation, or Load available models to list supported models. A specific selected model is pinned; use Auto to enable model fallback. Other AI providers are only used automatically when configured. Google HTTP 503 means temporary service unavailability; the app cannot guarantee availability during an outage. Optional AI chapter detection is off by default to avoid extra API calls while opening books. Open the Firebase setup guide before enabling cloud sync with personal data.
 
 The browser regression test exercises desktop reading, mobile quiz generation, provider failures, and scanned PDFs using generated books and simulated AI responses. With Python packages `playwright` and `reportlab` installed, run `playwright install chromium`, build the app, then run `python tests/browser_smoke.py`. Set `CHROMIUM_PATH` to use an existing Chromium executable.
